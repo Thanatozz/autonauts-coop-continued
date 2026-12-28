@@ -59,8 +59,23 @@ namespace AutonautsCoop
             return null;
         }
 
+        /// Joiner: set while the host's "open this screen" is being acted on.
+        public static bool HostOpening;
+        static int fromSyncLogged;
+        /// Joiner: a screen the game would open because our copy of a player was reloaded engaged with something. Our
+        /// copy of the host's character editing a sign made every joiner's game open that sign's editor too (and a
+        /// joiner's own sign editor was opened a second time over the first). Screens open here only when the host
+        /// sends them (or from the joiner's own buttons, outside sync).
+        public static bool FromSync(string what)
+        {
+            if (Coop.Role != Role.Client || HostOpening || Coop.I == null || (Coop.I.ClientLoaded && !Sync.Applying)) return false;
+            if (fromSyncLogged++ < 10) Plugin.Log("not opening " + what + " here: it came from a reload of the host's data");
+            return true;
+        }
+
         public static bool HostRedirect(Actionable b, ObjectType type, string kind)
         {
+            if (FromSync(kind)) return true;   // (true: the caller skips the game's open)
             if (Coop.Role != Role.Host || !b) return false;
             var peer = PeerOf(b.m_Engager);
             if (peer == null) return false;
@@ -82,6 +97,7 @@ namespace AutonautsCoop
             EngagedUid = b.m_UniqueID; Disengaged = false; closedUid = -1;
             Opened++;
             Sync.Applying = true;   // the open itself is host-driven, nothing to forward
+            HostOpening = true;
             try
             {
                 string kind = n["open"];
@@ -97,7 +113,7 @@ namespace AutonautsCoop
                 }
                 else GameStateManager.Instance.StartSelectBuilding(b.GetComponent<Building>(), ObjectTypeList.Instance.GetIdentifierFromSaveName(n["t"], false));
             }
-            finally { Sync.Applying = false; }
+            finally { Sync.Applying = false; HostOpening = false; }
         }
 
         public static void Send(string m, BaseClass b, Action<JSONObject> args = null)
@@ -113,8 +129,9 @@ namespace AutonautsCoop
             if (a != "bop") return false;
             var o = ObjectTypeList.Instance.GetObjectFromUniqueID(n["b"].AsInt, false);
             if (!o) return true;
-            // only the building this joiner is engaged with
-            if (!fp || o.GetComponent<Actionable>().m_Engager != fp.GetComponent<Actionable>()) { Plugin.Log("bop " + (string)n["m"] + " refused: not engaged with " + o.m_UniqueID); return true; }
+            // only the building this joiner is engaged with (a sign also from the signs list, as anyone can there)
+            bool signEdit = (string)n["m"] == "sign" && o.GetComponent<Sign>();
+            if (!fp || (!signEdit && o.GetComponent<Actionable>().m_Engager != fp.GetComponent<Actionable>())) { Plugin.Log("bop " + (string)n["m"] + " refused: not engaged with " + o.m_UniqueID); return true; }
             switch ((string)n["m"])
             {
                 case "cancel_build": o.GetComponent<Converter>()?.CancelBuild(); break;
@@ -153,10 +170,16 @@ namespace AutonautsCoop
                     if (!s) break;
                     s.SetName(n["name"]);
                     s.m_AreaLinkedToPosition = n["linked"].AsBool;
-                    // the sign's area travels in its save JSON
-                    if (ObjectTypeList.Instance.GetObjectFromUniqueID(s.m_UniqueID, false) == s) ObjectTypeList.Instance.RemoveActionable(s);
-                    s.GetComponent<Savable>().Load(n["json"]);
-                    s.GetComponent<Savable>().PostLoad();
+                    // the sign's area travels in its save JSON. Only the area is taken from it: a whole Load also
+                    // placed the sign at the joiner's tile (wrong for a sign a bot or player carries).
+                    var js = n["json"];
+                    if (js != null && !js.IsNull && js["TLX"] != null)
+                    {
+                        var tl = new TileCoord(); tl.Load(js, "TL", s.m_TopLeft);
+                        var br = new TileCoord(); br.Load(js, "BR", s.m_BottomRight);
+                        s.SetArea(tl, br);
+                        if (s.m_Indicator) s.m_Indicator.UpdateArea();
+                    }
                     break;
                 }
                 default: Plugin.Log("bop unknown " + (string)n["m"]); return true;
@@ -250,6 +273,39 @@ namespace AutonautsCoop
             if (!s) return;
             var js = new JSONObject(); js["ID"] = ObjectTypeList.Instance.GetSaveNameFromIdentifier(s.m_TypeIdentifier); s.GetComponent<Savable>().Save(js);
             Menus.Send("sign", s, n => { n["name"] = s.m_SignName; n["linked"] = s.m_AreaLinkedToPosition; n["json"] = js; });
+        }
+    }
+
+    // Joiner: a sign is edited in the area editor (name field and area), from the sign itself or from a bot instruction
+    // whose area is the sign's; its Apply button changes our copy only (the game never calls RenameSign.EndEdit there,
+    // which is all the patch above sees), so a joiner's sign edits were lost. Send the result to the host after the game
+    // applies it here.
+    [HarmonyPatch(typeof(EditArea), nameof(EditArea.OnApplyClicked))]
+    static class P_SignApply
+    {
+        static readonly AccessTools.FieldRef<EditArea, GameStateEditArea> parent = AccessTools.FieldRefAccess<EditArea, GameStateEditArea>("m_Parent");
+        static void Prefix(EditArea __instance, out Sign __state)
+        {
+            __state = null;
+            if (!Build.Intercept) return;
+            try
+            {
+                // the sign's own editor, or a bot instruction's area linked to a sign: Apply then changes that sign's
+                // area (AreaIndicator.FinaliseCoords), here only, and the host's next update of the sign put it back
+                var p = parent(__instance);
+                if (!p) return;
+                var sb = p.m_AreaIndicator ? p.m_AreaIndicator.m_Sign : null;
+                __state = sb && Sign.GetIsTypeSign(sb.m_TypeIdentifier) ? sb.GetComponent<Sign>() : null;
+            }
+            catch (Exception e) { Plugin.Log("sign apply: " + e.Message); }
+        }
+        static void Postfix(Sign __state)
+        {
+            var s = __state;
+            if (!s || !Build.Intercept) return;
+            var js = new JSONObject(); js["ID"] = ObjectTypeList.Instance.GetSaveNameFromIdentifier(s.m_TypeIdentifier); s.GetComponent<Savable>().Save(js);
+            Menus.Send("sign", s, n => { n["name"] = s.m_SignName; n["linked"] = s.m_AreaLinkedToPosition; n["json"] = js; });
+            Plugin.Log("sign " + s.m_UniqueID + " edited here: sent to the host (\"" + s.m_SignName + "\")");
         }
     }
 
@@ -406,6 +462,55 @@ namespace AutonautsCoop
             if (!sp || NewMission == null) return true;
             Menus.Send("mission_discard", sp, n => { n["id"] = NewMission.m_ID; n["daily"] = NewMission.m_Daily; });
             return false;   // the replacement mission is random: only the host makes it
+        }
+    }
+    // The area editor goes through every sign to let held ones be picked (entering and leaving "pick a sign"). A sign
+    // the joiner's copy of the world removed without the game's own clean-up (it was in the hands of a character that
+    // sync rebuilt) stayed in that list: going through it threw, the editor's close stopped half way, and the HUD's
+    // buttons stayed off (a joiner could neither leave the bot's screen nor do anything else). Dead entries are skipped
+    // and dropped.
+    [HarmonyPatch(typeof(GameStateEditArea), "MakeHeldSignsSelectable")]
+    static class P_EditAreaSignsSafe
+    {
+        static int dropped;
+        static bool Prefix(bool Selectable)
+        {
+            var col = CollectionManager.Instance ? CollectionManager.Instance.GetCollection("Sign") : null;
+            if (col == null) return false;
+            List<BaseClass> dead = null;
+            foreach (var kv in col)
+            {
+                var k = kv.Key;
+                if (!k) { (dead ?? (dead = new List<BaseClass>())).Add(k); continue; }
+                var h = k.GetComponent<Holdable>();
+                if (h && h.m_BeingHeld && h.enabled) h.ForceSelectable(Selectable);
+            }
+            if (dead != null) { foreach (var d in dead) col.Remove(d); dropped += dead.Count; Plugin.Log("area editor: dropped " + dead.Count + " removed sign(s) from the signs list (" + dropped + " so far)"); }
+            return false;
+        }
+    }
+
+    // If closing the area editor fails anyway, the HUD comes back (its buttons and rollovers were off for the editor).
+    [HarmonyPatch(typeof(GameStateEditArea), "OnDestroy")]
+    static class P_EditAreaCloseSafe
+    {
+        static Exception Finalizer(GameStateEditArea __instance, Exception __exception)
+        {
+            if (__exception == null) return null;
+            Plugin.Log("area editor: closing failed (" + __exception.GetType().Name + ": " + __exception.Message + "); screen buttons given back");
+            try
+            {
+                if (HudManager.Instance)
+                {
+                    HudManager.Instance.RolloversEnabled(true);
+                    HudManager.Instance.SetHudButtonsActive(Traverse.Create(__instance).Field("m_OldButtonsActive").GetValue<bool>());
+                }
+                if (__instance && __instance.m_EditArea) UnityEngine.Object.Destroy(__instance.m_EditArea.gameObject);
+                if (MaterialManager.Instance) MaterialManager.Instance.SetDesaturation(false, false);
+                if (PlotManager.Instance) PlotManager.Instance.SetDesaturation(false);
+            }
+            catch (Exception e) { Plugin.Log("area editor: giving the buttons back failed: " + e.Message); }
+            return null;
         }
     }
 }

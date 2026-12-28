@@ -107,7 +107,7 @@ namespace AutonautsCoop
         static string Info()
         {
             var sb = new StringBuilder();
-            sb.AppendLine("AutonautsCoop " + Plugin.Version + "  Autonauts " + SaveLoadManager.GetVersion() + "  Unity " + Application.unityVersion);
+            sb.AppendLine("AutonautsCoop " + Plugin.Shown + "  Autonauts " + SaveLoadManager.GetVersion() + "  Unity " + Application.unityVersion);
             sb.AppendLine("Time " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  OS " + SystemInfo.operatingSystem + "  RAM " + SystemInfo.systemMemorySize + " MB  CPU " + SystemInfo.processorType);
             sb.AppendLine("Role " + Coop.Role + "  in game " + Coop.InGame() + "  loaded " + (Coop.I && Coop.I.ClientLoaded) + "  Steam " + SteamNet.SteamReady + " " + SteamNet.Status);
             if (Coop.Role == Role.Host && Coop.I.Host != null)
@@ -133,6 +133,7 @@ namespace AutonautsCoop
                 var z = new Zip();
                 z.Add("info.txt", Encoding.UTF8.GetBytes(Info()));
                 z.Add("coop.log", Tail(Plugin.LogPath, 16 * 1024 * 1024));
+                z.Add("coop.old.log", Tail(Plugin.LogPath + ".old", 8 * 1024 * 1024));
                 if (Diag.LogPath != null) { z.Add("coop_diag.log", Tail(Diag.LogPath, 16 * 1024 * 1024)); z.Add("coop_diag.old.log", Tail(Diag.LogPath + ".old", 8 * 1024 * 1024)); }
                 z.Add("LogOutput.log", Tail(Path.Combine(Paths.BepInExRootPath, "LogOutput.log"), 8 * 1024 * 1024));
                 z.Add("Player.log", Tail(Path.Combine(Application.persistentDataPath, "Player.log"), 8 * 1024 * 1024));

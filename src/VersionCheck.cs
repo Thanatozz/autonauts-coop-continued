@@ -21,9 +21,9 @@ namespace AutonautsCoop
         {
             string theirs = hello["version"];
             if (hello["protocol"].AsInt != Coop.Protocol || string.IsNullOrEmpty(theirs))
-                return "The host runs AutonautsCoop " + Plugin.Version + "; your version is older. Install " + Plugin.Version + " to join.";
+                return "The host runs AutonautsCoop " + Plugin.Shown + "; your version is older. Install " + Plugin.Shown + " to join.";
             if (theirs != Plugin.Version)
-                return "Version mismatch: the host runs AutonautsCoop " + Plugin.Version + ", you have " + theirs + ". Both players need the same version.";
+                return "Version mismatch: the host runs AutonautsCoop " + Plugin.Shown + ", you have " + theirs + ". Both players need the same version.";
             string game = hello["game"];
             if (!string.IsNullOrEmpty(game) && game != SaveLoadManager.GetVersion())
                 return "Game version mismatch: the host runs Autonauts " + SaveLoadManager.GetVersion() + ", you have " + game + ".";

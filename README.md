@@ -1,9 +1,12 @@
-# Autonauts Co-op
+# Autonauts Co-op (continued)
+
+A continuation of [Shocklinks/autonauts-coop](https://github.com/Shocklinks/autonauts-coop), which has had no update
+since 0.13.0-Beta (October 2026). Same mod, same MIT license; the original author's work is credited below.
 
 Online co-op for [Autonauts](https://store.steampowered.com/app/979120/Autonauts/) (Steam, Unity 2018.4.35f1, Mono).
 BepInEx 5 plugin. Host-authoritative: the host runs the world; joiners see a mirror and send their clicks to the host.
 
-Status: **beta 0.13.0**. Not affiliated with Denki or Curve Games. Contains no game files.
+Status: **beta 0.14.0**. Not affiliated with Denki or Curve Games. Contains no game files.
 
 ## What works (automated two-instance test: 112/112 over TCP, 95/95 over the Steam-style wire, 113/113 with simulated lag, 15/15 three-player, 7/7 big-base stress test)
 
@@ -22,7 +25,10 @@ Status: **beta 0.13.0**. Not affiliated with Denki or Curve Games. Contains no g
   in the inventory screen (drag, click, ctrl-click). Inventory keys (stow, recall, cycle, swap, use) work.
 - Building menus open on the joiner who engaged the building (not on the host): recipes (workbenches and other
   converters), research choice/cancel, storage lock, animal stations, upgrades, cancel build, sign text and area.
-- World state follows the host live: quests/research progress, building and object unlocks (build palette),
+- Milestones are shared: quest, research and academy progress follows the host live, a milestone the host
+  completes plays its ceremony for every player, and what joiners do on their own screens (teaching bots, editing
+  search areas, the bot and sign tabs, groups, the camera...) counts on the host.
+- World state follows the host live: building and object unlocks (build palette),
   resources, time of day, the saved script library, bot groups, offworld missions and the wardrobe's stored clothes.
 - Wardrobe and aquarium screens open on the joiner; taking or storing clothes/fish goes through the host.
 - Bot server / script library: joiners upload, rename, delete and sort scripts and folders, and link, unlink or
@@ -68,6 +74,249 @@ Status: **beta 0.13.0**. Not affiliated with Denki or Curve Games. Contains no g
 - Bots and players picking things up or putting them down are reloaded in place instead of rebuilt, so they stay
   clickable and selected on the joiner (many busy bots were hard to click before).
 - A joiner who lost the host can host their own game afterwards (the old Steam lobby is now forgotten).
+
+## Versions
+
+From 0.14.0 on, versions are `MAJOR.MINOR.PATCH` plus the stage while the mod is in beta: shown as "0.14.0 Beta"
+in the game, tagged `v0.14.0-Beta` on GitHub (no letter suffixes like the old `0.12.38d`):
+
+- **MINOR** goes up for something new (a new system or feature, like shared milestones in 0.14.0);
+- **PATCH** goes up for fixes only;
+- **MAJOR** stays 0 while the mod is in beta; the "Beta" goes away when it is considered stable.
+
+Host and joiners must run the same version (the game refuses to connect otherwise). Earlier versions (0.10 to
+0.13.16) kept their numbers; 0.13.1 to 0.13.16 were fix releases on top of 0.13.0-Beta, made for this continuation.
+
+## 0.14.0: milestones for everyone
+
+- **A completed milestone shows for every player.** When the host completes a quest, research or academy
+  certificate, the joiners' game completes it too, the game's own way: the ceremony plays (with what it unlocks),
+  the next quests open and the build menu gets the new buildings. Ceremonies used to wait on the game clock, which
+  stands still on a joiner, so none ever played there.
+- **Milestone progress follows the host.** The host sends only the quests that changed, twice a second (everything
+  once after a join), instead of reloading the whole quest list every few seconds.
+- **What joiners do counts for the host's milestones.** Teaching bots (record, play, stop, repeat, clear, naming),
+  editing a bot's search area, choosing "until" conditions, the bot, sign and group screens, the autopedia, build
+  mode and the camera used to count only in the joiner's own copy, which the host never saw (and the joiner's
+  progress jumped back at the next update). Those go to the host now and count there, like the host's own.
+- The joiner's game no longer counts quest events by itself at all (everything it saw happen in the world was the
+  host's to count): no progress that later jumps back, and no local "+1" objects taking UIDs the host hands out.
+
+## 0.13.16: the bot editor no longer locks up after editing an area
+
+- **Linking a bot's area to a sign no longer leaves the joiner stuck in the bot editor.** The bot being taught was
+  protected from updates only while the teach screen itself was on top; while its area was being edited, it was
+  remade, and the editor came back holding the deleted bot: no button (Back included) did anything. The bot stays
+  protected while any screen sits on top of the editor, and if it is deleted anyway the editor follows its new copy
+  (or closes, if the bot is gone).
+- **Bots linked to a library program are no longer remade every few seconds on the joiner.** On the host, stacking a
+  storage points every bot's program at the stack but not the library's copy; the joiner loaded the library's
+  version, which never matched the host's, so every check remade all those bots (22 bots every 10 s in one game,
+  with frame spikes). The joiner keeps the program the host sends.
+- The previous session's `coop.log` is kept as `coop.log.old` (and goes into the F8 bug report), like the
+  diagnostics log: a player who got stuck and restarted the game used to lose it.
+
+## 0.13.15: the joiner no longer slows down over time
+
+- **A joiner's frame rate held up.** The game removes an effect (tool chips, dust, a machine's splash) once its last
+  particle is gone, after waiting 0.1 s of game time; on the joiner game time stands still, so every effect of the
+  session stayed alive and was gone through every frame (60 fps fell to 5 in about an hour). That wait runs on real
+  time there now.
+- **A working machine is no longer restarted at every update** on the joiner (it was put to idle and back): its
+  effects were made again each time (a blueprint or bot assembler threw out dust all the time) and its sound and
+  stance started over. A machine the host still has working stays as it is.
+
+## 0.13.14: overalls the right way up, trees growing
+
+- The recoloured overalls' pattern was upside down (the piece of texture comes from a render texture stored upside
+  down, read at the mirrored height; its rows were then turned round once too often).
+- **Trees grow on the joiner**: a growing tree's timer runs there at the host's speed, for the look only, stopping
+  just short of the end (the host says when it is grown). Before, a joiner saw a tree at the size it had when last
+  loaded until it was suddenly grown.
+
+## 0.13.13: signs in bot areas
+
+- **A sign's area set from a bot's program sticks.** With a "find nearest" area linked to a sign, the editor's Apply
+  changes that sign's area: on a joiner only their copy, and the host's next update of the sign put it back. It goes to
+  the host now.
+- **Leaving the area editor can no longer lock the bot screen.** A sign the joiner's world had removed without the
+  game's clean-up stayed in the game's list of signs; the editor's close threw going through it and the screen's
+  buttons stayed off (nothing could be clicked, the bot's screen couldn't be left). Such entries are skipped and
+  dropped, and if closing fails anyway the buttons come back.
+
+## 0.13.12: hair and overalls apart, facing, stacked storage
+
+- **"Change Hair" and "Change Overalls"** in the pause menu, each going to the next colour (no two players wear the
+  same pair). In 0.13.11 "Change Look" kept snapping back to the game's look: its request had the same name as the
+  joiner's "where my character faces" message, which the host then read as "the game's look" five times a second.
+- The overalls keep their seams and highlights again (the piece of texture could read upside down; both ways are
+  tried now).
+- **Your character faces where it walks and what it works on**, as on the host; it faces your cursor only while it
+  stands idle. The host also sends characters turning where they stand.
+- **Stacked storage stays stacked on the joiner**: every count change put the upper crates back at ground height.
+- No red "Couldn't find script with UID n" box when the host links bots to a new library program.
+- The main and pause menus show "Co-op 0.13.12" under the game's version.
+
+## 0.13.11: benches for joiners, machine effects, scooters
+
+- **A joiner can keep using a bench after adding an ingredient.** The joiner's copy of their own character, reloaded
+  mid-add, re-ran the game's start of that action: the bench was marked "doing an action" for good (the end never
+  comes on the joiner's stopped clock) and refused that joiner's clicks. Nothing acts on the joiner's copies now; the
+  host does every action (this also stops extra items appearing there, such as berries a bot picked).
+- **Machine effects no longer pile up on the joiner** (the crude pot's splash, other machines' sparks and steam): a
+  machine put back to idle quietly now removes the effects it made when it started.
+- **Scooters show on the joiner**: a player with a movement upgrade rides it while moving.
+
+## 0.13.10: looks, stopping bots, a bot screen error
+
+- **Looks.** Every player's character gets hair and overalls in contrasting colours (eight pairs, plus the game's
+  own). The host keeps the game's look; each joiner gets one of the others, never one another player has. "Change
+  Look" in the pause menu (host and joiners) goes to the next free one; the choice is remembered on that PC.
+- A joiner's hair colour no longer gets lost on arrival: the list could arrive while the world was still loading and
+  was cleared, and the host only sends it again when it changes.
+- **Stop works for joiners** from the panel a click on a bot opens (only the teach/select screens sent it).
+- A bot whose "find nearest" area was linked to something other than a sign or machine made the host's bot screen
+  throw (red error box; the bot could no longer be selected or reprogrammed). The link is dropped.
+- A bot left engaged with an idle machine by an old "Engage" line is let go at the first check, so the machine is
+  free again within 2 s instead of 4.
+
+## 0.13.9: signs, bots following their teacher, building errors
+
+- **Joiners can edit signs.** The sign editor's Apply only changed the joiner's own copy; the text and area now go
+  to the host. When the host (or anyone) edited a sign, every joiner's game opened that sign's editor too: sync
+  reloaded the editing player engaged with the sign, and the game opens the editor for that. Screens on a joiner now
+  open only when the host sends them or from the joiner's own buttons.
+- **A bot a joiner teaches follows the joiner,** not the host (the game's learning walk followed "the player", which
+  on the host is the host).
+- **The bot editor's "drop all" and "call" work for joiners.** They ran on the joiner's copy of the bot only.
+- **No more red "Plot x,y already contains object ..." box while bots build.** A bot putting a log or plank into a
+  machine or blueprint: the joiner could still have that item in the bot's hands or on the ground, so the building's
+  load gave its item a temporary number, the check failed, and the rebuild then hit the plot that still listed the
+  item. The old copy is now removed first, an item that still gets a temporary number gets the host's, and a plot
+  that already lists a number is corrected instead of failing. A blueprint whose load had stopped half way (and
+  failed every update until the host removed it) is made anew.
+- A farmer's reload no longer removes an item it put into a machine from that machine (it looked the item up by
+  number, which the machine's item already had).
+- The white trail of an item jumping out (seeds from a tree) stops when the item is removed mid-jump; it kept
+  following the item, and later a seed in a bot's hands.
+
+## 0.13.8: no extra "Engage" in what joiners teach
+
+- **What a joiner teaches no longer ends with an extra "Engage".** Finishing at a bench or chopping block (which works
+  the one who added the last ingredient by itself), sync reloaded the joiner's character as the host had it, engaged,
+  and the game's reload re-engages through the same call that teaching records. Programs taught by the host never had
+  that line; it left bots engaged with an empty machine. The joiner's own copy records nothing now: only what the host
+  saw the joiner do. (Programs taught before keep the line: delete it from them.)
+- The "Being programmed by" label is compact: the name under a small heading, at a bit over half the size.
+- Same play/pause/stop fix for several bots picked at once, bot release and bot watch as in 0.13.7 builds handed
+  around the same day; new number so mixed copies are caught by the version check.
+
+## 0.13.7: quitting cleanly
+
+- **No red error box after quitting.** Updates still arriving when a joiner quit to the main menu were applied to the
+  main menu's own world ("Update Remove ... with no plot"). Nothing from the host is applied outside the joined world.
+- New number so that copies of 0.13.6 builds handed around the same day don't pass the version check against this one.
+- **Hair colours now show in the real game.** The game merges the player model's solid parts into one mesh; the mod
+  splits the hair back out (checking that those triangles really are the hair) instead of giving up.
+- **Bots stuck after "Engage" on a chopping block (or any machine):** a bot left engaged with a machine that stands
+  idle while its program is already on another line can't walk, take or add, and keeps the machine from everyone
+  else. The host lets it go after 2 to 4 seconds (logged as "unstick: bot ... let go").
+- **Play, pause and stop on several bots picked at once** (the game's temporary group) did nothing from a joiner: the
+  host answered "no group 0". The picked bots are now sent along.
+- **Bot watch (host, diagnostics only):** a bot that stays on one program line for 30 s is logged once in coop.log
+  ("bot watch: ...") with the instruction, whether the building it names still exists, its state and reservations.
+
+## 0.13.6: bots programmed by the joiner, bees, buildings left see-through
+
+- **The joiner's bot editor shows what the host's bot does.** After teaching, the joiner's copy of the bot was kept
+  stopped (and its program was wiped between updates), so the editor showed a working bot as stopped. Pressing play
+  then paused it on the host, and an editor opened at the wrong moment could send an empty program back (seen in a
+  real session: a bot's program erased). Programs now never run on the joiner, but its copy keeps the host's program and
+  state, so play/pause/step buttons match the host.
+- **Play, pause and step from the joiner do what they say.** Pause sends "paused" or "running" instead of a toggle;
+  step was sent together with an opposite pause and left the bot paused; play on a bot that already runs that program
+  no longer restarts it from the top.
+- **A new program for a running bot stops the old run first**, as the game's Stop does. Restarting mid-job kept what the
+  old run had reserved (the item it was going for, the machine it was using): bots stalled on their second loop and
+  machines stayed taken.
+- **Bees on the host** dropped the flower they were flying to every time the mod checked them for changes.
+- **Finished buildings left see-through on the joiner** get their solid look back after the host's update.
+- **Machines and storages blocked for everyone** (a log pallet nobody could take from or add to, a bench that ignored
+  everyone) are released by the host: a machine held by someone who no longer uses it, or a storage counting items
+  as "being added or taken" by nobody, is freed after about 6 seconds (logged as "unstick" in coop.log).
+- **The host's screen no longer decides for others.** The game checks "the" player's screen in some rules: while the
+  host was teaching or editing a bot, every bot failed at workbenches with ingredients; while the host was building or
+  in a menu, a joiner's click on a workbench did nothing. Bots and joiners now get the normal-view rules.
+- **Bots' status on the joiner:** the icons over bots (?, stuck, no tool, low or no energy) and the head light's colour
+  come from the host, and the light flashes again.
+- A patch that fails to apply is now logged and skipped instead of leaving the whole mod unpatched.
+- **Materials no longer spin wildly on the joiner.** The game turns the items shown on a bench or blueprint to a random
+  angle each time it lays them out; on the joiner that ran at every host update. Each item now keeps one angle there.
+  A building something was just put in no longer stays squashed.
+- **Work strokes look like single player on the joiner:** a pine loses its layers of leaves as it is chopped, and each
+  stroke of a hoe, pickaxe, scythe, fishing rod or net (and chopping logs, planks and poles) throws its dirt, sparks,
+  grass, water or wood chips (sent by the host as "fx").
+- coop.log names the objects the joiner keeps asking the host for again.
+
+## 0.13.5: a hair colour for each player
+
+- Every joiner's character gets hair of its own colour, so the players can tell each other apart. The host keeps the
+  game's pink hair. The host picks the colours (blue, green, blonde, purple, orange, teal, red, dark brown), never
+  gives two players the same one, and gives a friend the same colour again when they come back. Host and joiners see
+  the same colours. The colour follows the game's grey-out in build mode.
+
+## 0.13.4: digging and machines at work, for the joiner
+
+- **Digging**: the host sends each shovel stroke; the joiner sees the dirt fly and the turf rise out of the grass, or
+  the pile grow out of a hole (or shrink as one is filled), as the digger works.
+- **Machines at work** (workbenches and the other 53 kinds) bounce, spin and puff again on the joiner. Their animation
+  gets a timer of its own while it runs; the real one, which counts the work to its end, is put back right after, so
+  the joiner never makes an item itself. A machine that stops goes back to how it stood.
+
+## 0.13.3: what the joiner sees move
+
+The joiner holds the game clock at zero (only the host runs the world). Much of what only *shows* things ran on that
+clock too and froze there:
+- **Bots stood still for the joiner while they worked on the host** (after the joiner taught them). The joiner's copy
+  started the new program itself and walked on its frozen clock; the game put it back at the start of that walk every
+  frame, over the host's positions. The joiner's copy no longer starts programs, and a host-moved farmer never keeps
+  a walk of its own there.
+- **Finished workbenches (any finished blueprint) stayed see-through** for the joiner: the step that makes the
+  building solid only runs on the host. The joiner's leftover is now made anew from the host's save.
+- **Trees growing**: a plant changed by the host is woken so it shows its new size (sleeping objects are drawn from a
+  merged mesh that kept the old look).
+- **"+1" stars that never went away, white trails hanging between items, right-click markers that stayed, wobbles
+  that never settled, particles that hung in the air**: these effects run on a clock of their own on the joiner.
+- **Trees shake and throw chips when the host's players or bots chop them** (the host sends each hit: "fx").
+- **"Being programmed by NAME"** is the game's own panel now, and a bot someone else is programming can't be picked in
+  the bot list or changed with any button of its program editor.
+
+## 0.13.2: building, explored areas, pause buttons
+
+- **Joiner: red error box after building something, and clicks did nothing.** The game engages a farmer from its
+  saved "Engaged" when it loads; when the host was done, sync cleared the object but left the joiner's copy in the
+  Engaged state, and FarmerPlayer.AutoAction (asked every frame for what's under the cursor) threw. The state now
+  goes back to None with the object, and the joiner's AutoAction is guarded.
+- **Joiner: newly explored areas looked washed out (white).** The uncover effect fades on the game clock, which is
+  frozen on the joiner, so it stayed over the area. The joiner now reveals areas without it (the sound still plays).
+- **Pause menu buttons** are text buttons again (Host Multiplayer; Invite Friends and Stop Hosting), as in the
+  released 0.13.0. The GitHub source of 0.13.0 was older than the released DLL in the UI only (pause buttons,
+  main-menu Multiplayer button, notice heading); those changes are back in the source.
+
+## 0.13.1: PCs set to Spanish and other languages
+
+- **Numbers in co-op messages broke on PCs that write decimals with a comma** (Spanish, Portuguese, French, German,
+  ...). The game's JSON library writes numbers in the PC's own format, so 661.5 went out as "661,5", which reads as
+  two numbers. Movement positions and turns, game speed, look direction and the round-trip timer came out scrambled:
+  characters jumped around and landed outside the map, and the joiner threw an error every frame (8000+ in five
+  minutes). JSON numbers are now always written and read with a point (Culture.cs). Whole numbers, and so the game's
+  own saves, are unchanged.
+- One part of the frame that fails no longer stops the others (movement, UI, shared editors, locks, session checks),
+  and one object whose movement fails no longer stops everyone else's.
+- The joiner never puts an object on a tile outside the map (the game then threw on every later change of it).
+- A repeated error is logged a few times and then counted (the log had grown to 7 MB in five minutes).
+- A joiner that was never told which character is theirs asks the host again; the host also makes the new player's
+  character with the HUD indicators active (a hidden indicator root made that throw) and tells the joiner first.
 
 ## 0.13.0 (first beta)
 
@@ -316,4 +565,5 @@ See `src/Sync.cs` header and the write-up in [coop-anything](https://github.com/
 
 ## License
 
-MIT. Created with Claude.
+MIT. Original mod by [Shocklinks](https://github.com/Shocklinks/autonauts-coop); continued in this repository.
+Created with Claude.

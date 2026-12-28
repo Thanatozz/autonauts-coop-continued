@@ -34,6 +34,8 @@ WHAT JOINERS CAN DO
 - Joiners don't autosave. Save As keeps your own copy of the world.
 - Both players need the same AutonautsCoop version; a mismatch is refused with a message.
 - Research, building unlocks, resources, time of day and wardrobe contents follow the host live.
+- Milestones are shared: progress follows the host, a completed milestone plays its ceremony for everyone, and
+  what joiners do on their own screens (teaching bots, search areas, camera...) counts toward them.
 - Wardrobe and aquarium screens open for joiners.
 - Bot server / script library, catapult aiming, spaceport missions and planning mode work for joiners.
 - Game speed and pause: the host decides; joiners follow.

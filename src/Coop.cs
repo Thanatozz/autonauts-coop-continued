@@ -37,6 +37,11 @@ namespace AutonautsCoop
             return st != GameStateManager.State.CreateWorld && st != GameStateManager.State.Loading && st != GameStateManager.State.SceneChange;
         }
 
+        /// Joiner: our world is loaded but we are no longer in it (quitting to the main menu, or a scene change on the way).
+        /// Nothing from the host may be applied then: updates still in the inbox went into the main menu's own little
+        /// world (the game's red error box "Update Remove ... with no plot"). They wait; Session.Tick ends the session.
+        public static bool LeavingWorld() => I != null && I.ClientLoaded && (!InGame() || SceneManager.GetActiveScene().name != "Main");
+
         // ---------- host ----------
         public void StartHost(int port)
         {
@@ -185,6 +190,7 @@ namespace AutonautsCoop
                 {
                     case Msg.Echo: Diag.OnEcho(p); break;
                     case Msg.Snapshot:
+                        Quests.ClientSnapshot();
                         PendingWorld = Gz.Unpack(p.Data);
                         Plugin.Log("snapshot received: " + PendingWorld.Length + " chars, loading");
                         ClientLoaded = false;
@@ -198,6 +204,8 @@ namespace AutonautsCoop
                         if (inf["srevert"] != null && !inf["srevert"].IsNull) { Shared.Get(inf["srevert"])?.ClientRevert(inf["s"]); if (inf["note"] != null) Menu.Toast(inf["note"]); break; }
                         if (inf["note"] != null && !inf["note"].IsNull) { Menu.Toast(inf["note"]); break; }
                         if (inf["hostlog"] != null && !inf["hostlog"].IsNull) { BugReport.ClientGotHostLog(inf["hostlog"], inf["hostdiag"] != null && !inf["hostdiag"].IsNull ? (string)inf["hostdiag"] : null); break; }
+                        if (inf["outfits"] != null && !inf["outfits"].IsNull) { Hair.ClientReceive(inf["outfits"].AsArray); break; }
+                        if (inf["quests"] != null && !inf["quests"].IsNull) { Quests.ClientReceive(inf["quests"].AsArray); break; }
                         if (inf["you"] != null && !inf["you"].IsNull) { Sync.MyPlayerUID = inf["you"].AsInt; Locks.MyKey = inf["key"]; Plugin.Log("my player uid " + Sync.MyPlayerUID + " key " + Locks.MyKey); }
                         else if (inf["locks"] != null && !inf["locks"].IsNull) Locks.ClientReceive(inf["locks"].AsArray);
                         else if (inf["slocks"] != null && !inf["slocks"].IsNull) SectionLocks.ClientReceive(inf["slocks"].AsArray);
@@ -230,37 +238,56 @@ namespace AutonautsCoop
             }
         }
 
+        // Each part of the frame runs on its own: one that throws no longer skips the others. (On the joiner one bad
+        // position made the movement step throw every frame, and with it the UI rebinding, shared editors, edit locks,
+        // session checks and diagnostics never ran.)
         void Update()
         {
-            try
+            try { SteamNet.Pump(); } catch (Exception e) { UpdateError("steam", e); }
+            if (Role == Role.Host)
             {
-                SteamNet.Pump();
-                if (Role == Role.Host)
+                try { SendReadySnapshots(); } catch (Exception e) { UpdateError("snapshots", e); }
+                try
                 {
-                    SendReadySnapshots();
                     long m0 = Prof.Mem;
                     double a = Prof.Now; HostUpdate(); double b = Prof.Now; bool tw = Diag.InTestWork(); Prof.Add(tw ? "test checks" : "joiner input", b - a); Prof.Alloc(tw ? "test checks" : "input", m0);
-                    long m1 = Prof.Mem;
-                    Sync.HostTick(); double c = Prof.Now; Prof.Alloc("sync", m1);
-                    long m2 = Prof.Mem;
-                    Shared.HostTick(); Prof.Add("shared editors", Prof.Now - c); Prof.Alloc("editors", m2);
                 }
-                else if (Role == Role.Client)
-                {
-                    long m0 = Prof.Mem; ClientUpdate(); Prof.Alloc("receive+apply", m0);
-                    long m1 = Prof.Mem; Sync.ClientFrame(); Prof.Alloc("frame", m1);
-                    long m2 = Prof.Mem; UiRebind.Tick(); Shared.ClientTick(); Look.ClientTick(); Prof.Alloc("ui", m2);
-                }
-                else if (Role == Role.Off && InGame()) Scan.Warm();   // ready for hosting: the first join doesn't save every object at once
-                Diag.EchoTick();
-                Diag.Tick();
-                Session.Tick();   // after the inbox: a "lobby ended" message may sit right before the close
-                VersionCheck.Tick();
-                BugReport.Tick();
-                Locks.Tick();
-                TestBot.Tick();
+                catch (Exception e) { UpdateError("joiner input", e); }
+                try { long m1 = Prof.Mem; Sync.HostTick(); Prof.Alloc("sync", m1); } catch (Exception e) { UpdateError("sync", e); }
+                try { long m2 = Prof.Mem; double c = Prof.Now; Shared.HostTick(); Prof.Add("shared editors", Prof.Now - c); Prof.Alloc("editors", m2); } catch (Exception e) { UpdateError("shared editors", e); }
             }
-            catch (Exception e) { Plugin.Log("Update error: " + e); }
+            else if (Role == Role.Client && !LeavingWorld())
+            {
+                try { long m0 = Prof.Mem; ClientUpdate(); Prof.Alloc("receive+apply", m0); } catch (Exception e) { UpdateError("receive+apply", e); }
+                try { long m1 = Prof.Mem; Sync.ClientFrame(); Prof.Alloc("frame", m1); } catch (Exception e) { UpdateError("frame", e); }
+                try { long m2 = Prof.Mem; UiRebind.Tick(); Shared.ClientTick(); Look.ClientTick(); Prof.Alloc("ui", m2); } catch (Exception e) { UpdateError("ui", e); }
+            }
+            else if (Role == Role.Off)
+            {
+                try { if (InGame()) Scan.Warm(); }   // ready for hosting: the first join doesn't save every object at once
+                catch (Exception e) { UpdateError("warm", e); }
+            }
+            try { Diag.EchoTick(); Diag.Tick(); } catch (Exception e) { UpdateError("diagnostics", e); }
+            try { Session.Tick(); } catch (Exception e) { UpdateError("session", e); }   // after the inbox: a "lobby ended" message may sit right before the close
+            try { VersionCheck.Tick(); BugReport.Tick(); } catch (Exception e) { UpdateError("version/report", e); }
+            try { Locks.Tick(); } catch (Exception e) { UpdateError("locks", e); }
+            try { Hair.Tick(); } catch (Exception e) { UpdateError("hair", e); }
+            try { Quests.Tick(); } catch (Exception e) { UpdateError("milestones", e); }
+            try { Scooters.Tick(); } catch (Exception e) { UpdateError("scooters", e); }
+            try { Unstick.Tick(); } catch (Exception e) { UpdateError("unstick", e); }
+            try { BotStatus.HostTick(); } catch (Exception e) { UpdateError("bot status", e); }
+            try { BotWatch.Tick(); } catch (Exception e) { UpdateError("bot watch", e); }
+            try { TestBot.Tick(); } catch (Exception e) { UpdateError("tests", e); }
+        }
+
+        // The same error every frame wrote 7 MB of log in five minutes (a file open per line on the main thread):
+        // the first few in full, then a count now and then.
+        static readonly Dictionary<string, int> updateErrors = new Dictionary<string, int>();
+        static void UpdateError(string part, Exception e)
+        {
+            updateErrors.TryGetValue(part, out int n); updateErrors[part] = ++n;
+            if (n <= 5) Plugin.Log("Update error (" + part + "): " + e);
+            else if (n == 6 || n % 1000 == 0) Plugin.Log("Update error (" + part + ") x" + n + " so far, latest: " + e.GetType().Name + " " + e.Message);
         }
 
         void OnApplicationQuit()

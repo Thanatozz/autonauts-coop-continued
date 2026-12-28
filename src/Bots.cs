@@ -2,6 +2,7 @@
 // Version 0.5.0 - 2026-10-20 - Created with Claude
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using HarmonyLib;
 using SimpleJSON;
 using UnityEngine;
@@ -100,6 +101,7 @@ namespace AutonautsCoop
         public static void OnGUI()
         {
             if (Coop.Role == Role.Off || Table.Count == 0 || Camera.main == null) return;
+            if (!LockLabels.Fallback) return;   // drawn as the game's own panel (JoinerVisuals.cs); this box only if that failed
             if (style == null) { style = new GUIStyle(GUI.skin.box) { fontSize = 14, alignment = TextAnchor.MiddleCenter }; style.normal.textColor = new Color(1f, 0.9f, 0.4f); }
             foreach (var kv in Table)
             {
@@ -115,23 +117,17 @@ namespace AutonautsCoop
         }
     }
 
-    // Block teaching/playing a bot that someone else has open (both host and joiners).
-    [HarmonyPatch(typeof(TeachWorkerScriptEdit), nameof(TeachWorkerScriptEdit.OnClickTeach))]
-    static class P_LockTeach
+    // Block changing a bot that someone else has open (both host and joiners): teach, play, step, stop, repeat, clear,
+    // paste, undo, drop all, call and trade in its program editor. (Teach and play only, before 0.13.3: the others let
+    // the program or the bot be changed under the person programming it.)
+    [HarmonyPatch]
+    static class P_LockEditorButtons
     {
-        static bool Prefix(TeachWorkerScriptEdit __instance)
+        static IEnumerable<MethodBase> TargetMethods()
         {
-            string who = __instance.m_CurrentTarget ? Locks.LockedByOther(__instance.m_CurrentTarget.m_UniqueID) : null;
-            if (who == null) return true;
-            Menu.Toast(who + " is programming this bot");
-            AudioManager.Instance.StartEvent("PlayerActionFail");
-            return false;
+            foreach (var n in new[] { "OnClickTeach", "OnClickGo", "OnClickStep", "OnClickStop", "OnClickRepeat", "OnClickClear", "OnClickPaste", "OnClickUndo", "OnClickDropAll", "OnClickCall", "OnClickTrade" })
+                yield return AccessTools.Method(typeof(TeachWorkerScriptEdit), n, Type.EmptyTypes);
         }
-    }
-
-    [HarmonyPatch(typeof(TeachWorkerScriptEdit), nameof(TeachWorkerScriptEdit.OnClickGo))]
-    static class P_LockGo
-    {
         static bool Prefix(TeachWorkerScriptEdit __instance)
         {
             string who = __instance.m_CurrentTarget ? Locks.LockedByOther(__instance.m_CurrentTarget.m_UniqueID) : null;

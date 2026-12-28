@@ -71,6 +71,14 @@ namespace AutonautsCoop
         public static void SendCmd(string c, WorkerGroup g, bool paused = false)
         {
             var n = new JSONObject(); n["a"] = "group_cmd"; n["c"] = c; n["g"] = g != null ? g.m_ID : -1; n["p"] = paused;
+            // Several bots picked at once form the game's temporary group (id 0), which exists only on this screen: the
+            // host answered "no group 0" and the buttons did nothing. Send who is in it instead.
+            if (g != null && WorkerGroupManager.Instance != null && (g == WorkerGroupManager.Instance.m_TempGroup || WorkerGroupManager.Instance.GetGroupFromID(g.m_ID) != g))
+            {
+                var ws = new JSONArray(); foreach (var uid in g.m_WorkerUIDs) ws.Add(uid);
+                var gs = new JSONArray(); foreach (var gid in g.m_GroupUIDs) gs.Add(gid);
+                n["w"] = ws; n["gs"] = gs;
+            }
             Sent++; Coop.I.Client.Host.Send(Msg.Input, n.ToString());
         }
 
@@ -79,14 +87,29 @@ namespace AutonautsCoop
         static void Each(WorkerGroup g, Action<Worker> a, int depth = 0)
         {
             if (g == null || depth > 20) return;
-            foreach (var uid in new List<int>(g.m_WorkerUIDs)) { var w = W(uid); if (w) a(w); }
-            foreach (var gid in new List<int>(g.m_GroupUIDs)) Each(WorkerGroupManager.Instance.GetGroupFromID(gid), a, depth + 1);
+            Each(g.m_WorkerUIDs, g.m_GroupUIDs, a, depth);
+        }
+
+        static void Each(List<int> workers, List<int> groups, Action<Worker> a, int depth = 0)
+        {
+            if (workers != null) foreach (var uid in new List<int>(workers)) { var w = W(uid); if (w) a(w); }
+            if (groups != null) foreach (var gid in new List<int>(groups)) Each(WorkerGroupManager.Instance.GetGroupFromID(gid), a, depth + 1);
+        }
+
+        static List<int> Ints(JSONNode arr)
+        {
+            var l = new List<int>();
+            if (arr != null && !arr.IsNull) foreach (JSONNode e in arr.AsArray) l.Add(e.AsInt);
+            return l;
         }
 
         public static bool HostApply(string a, JSONNode n, FarmerPlayer fp)
         {
             if (a != "group_cmd") return false;
-            var g = WorkerGroupManager.Instance.GetGroupFromID(n["g"].AsInt);
+            // bots picked together on the joiner's screen (its temporary group): the uids came along
+            var picked = n["w"] != null && !n["w"].IsNull ? new WorkerGroup("picked by " + (fp ? fp.name : "joiner"), 0) : null;
+            if (picked != null) { picked.m_WorkerUIDs.AddRange(Ints(n["w"])); picked.m_GroupUIDs.AddRange(Ints(n["gs"])); }
+            var g = picked ?? WorkerGroupManager.Instance.GetGroupFromID(n["g"].AsInt);
             if (g == null) { Plugin.Log("group_cmd: no group " + n["g"].AsInt); return true; }
             string c = n["c"];
             switch (c)
@@ -130,7 +153,7 @@ namespace AutonautsCoop
                 default: return true;
             }
             LastCmd = c;
-            Plugin.Log("joiner group " + c + " on " + g.m_Name);
+            Plugin.Log("joiner group " + c + " on " + (picked != null ? picked.m_WorkerUIDs.Count + " picked bot(s)" : g.m_Name));
             return true;
         }
     }

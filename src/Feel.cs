@@ -90,14 +90,34 @@ namespace AutonautsCoop
         {
             if (Coop.Role != Role.Client || !Coop.I.ClientLoaded || Time.realtimeSinceStartup < nextSend) return;
             nextSend = Time.realtimeSinceStartup + 0.2f;
+            if (!CursorDriven) return;   // walking or busy on the host: it faces where the host turns it
             var o = ObjectTypeList.Instance.GetObjectFromUniqueID(Sync.MyPlayerUID, false);
             var fp = o ? o.GetComponent<FarmerPlayer>() : null;
             if (!fp || fp.m_State != Farmer.State.None) return;
             float y = fp.transform.eulerAngles.y;
             if (!float.IsNaN(lastSent) && Mathf.Abs(Mathf.DeltaAngle(y, lastSent)) < 4f) return;
             lastSent = y;
+            sent.Add(new KeyValuePair<float, float>(Time.realtimeSinceStartup, y));
+            while (sent.Count > 16) sent.RemoveAt(0);
             var n = new JSONObject(); n["a"] = "look"; n["y"] = y;
             Coop.I.Client.Host.Send(Msg.Input, n.ToString());
+        }
+
+        /// Joiner: my character faces my cursor this frame (it is idle on the host). False while it walks or the host
+        /// turns it for something else: then it faces the way the host has it (walking ahead, towards what it works on).
+        /// (The game turns the player to the cursor only when idle; our copy of my character always looked idle, as a
+        /// farmer's state isn't in its save, so it faced the cursor while walking and working too.)
+        public static bool CursorDriven = true;
+        static readonly List<KeyValuePair<float, float>> sent = new List<KeyValuePair<float, float>>();
+
+        /// The host's way for my character is not one I asked for lately: the host is turning it (walk, action).
+        public static bool HostTurning(float hostYaw)
+        {
+            if (float.IsNaN(lastSent)) return false;
+            if (Mathf.Abs(Mathf.DeltaAngle(hostYaw, lastSent)) < 25f) return false;
+            float now = Time.realtimeSinceStartup;
+            foreach (var kv in sent) if (now - kv.Key < 1.5f && Mathf.Abs(Mathf.DeltaAngle(hostYaw, kv.Value)) < 25f) return false;   // still on its way to what I asked
+            return true;
         }
 
         public static bool HostApply(string a, JSONNode n, FarmerPlayer fp)
@@ -121,7 +141,14 @@ namespace AutonautsCoop
         static bool Prefix(FarmerPlayer __instance)
         {
             if (Coop.Role == Role.Off) return true;
-            if (__instance.m_UniqueID == Look.LocalPlayer) return true;
+            if (__instance.m_UniqueID == Look.LocalPlayer)
+            {
+                if (Coop.Role != Role.Client) return true;
+                bool walking = Sync.IsMovingOnClient(__instance.m_UniqueID);
+                bool turning = Sync.HostYaw(__instance.m_UniqueID, out float hy) && Look.HostTurning(hy);
+                Look.CursorDriven = !walking && !turning;
+                return Look.CursorDriven;
+            }
             if (Coop.Role == Role.Host) Look.HostFace(__instance);
             return false;
         }

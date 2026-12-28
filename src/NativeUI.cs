@@ -44,6 +44,56 @@ namespace AutonautsCoop
             return go.GetComponent<BaseButton>();
         }
 
+        /// A text-only button cloned from `template` (its picture hidden, the text over the whole button), placed at
+        /// `pos` from `anchor`. (As in the released 0.13.0 DLL; the GitHub source of 0.13.0 never got this.)
+        public static BaseButton AddTextButton(Transform menu, string template, string label, Vector2 anchor, Vector2 pivot, Vector2 pos, Vector2 size)
+        {
+            var src = menu.Find(template);
+            if (!src) { Plugin.Log("ui: no " + template + " in " + menu.name); return null; }
+            var go = UnityEngine.Object.Instantiate(src.gameObject, menu, false);
+            go.name = "Coop" + label.Replace(" ", "");
+            go.SetActive(true);
+            foreach (Transform c in go.transform)
+                if (c.name != "Shadow" && c.name != "Back" && c.name != "Border" && c.name != "Text") c.gameObject.SetActive(false);
+            var tx = go.transform.Find("Text");
+            if (tx)
+            {
+                var tr = tx.GetComponent<RectTransform>();
+                tr.anchorMin = Vector2.zero; tr.anchorMax = Vector2.one;
+                tr.offsetMin = new Vector2(8f, 4f); tr.offsetMax = new Vector2(-8f, -4f);
+            }
+            var r = go.GetComponent<RectTransform>();
+            r.anchorMin = r.anchorMax = anchor;
+            r.pivot = pivot;
+            r.sizeDelta = size;
+            r.anchoredPosition = pos;
+            SetLabel(go, label);
+            return go.GetComponent<BaseButton>();
+        }
+
+        /// "Co-op x.y.z" under the game's own "Version" text (main menu, pause menu), in the same style a bit smaller.
+        public static void AddVersionLine(Transform menu)
+        {
+            try
+            {
+                var v = menu.Find("Version");
+                if (!v || menu.Find("CoopVersion")) return;
+                var go = UnityEngine.Object.Instantiate(v.gameObject, v.parent, false);
+                go.name = "CoopVersion";
+                var r = go.GetComponent<RectTransform>(); var vr = v.GetComponent<RectTransform>();
+                if (r && vr)
+                {
+                    float h = vr.rect.height > 1f ? vr.rect.height : 40f;
+                    r.anchoredPosition = vr.anchoredPosition - new Vector2(0f, h * 0.85f);
+                    r.localScale = vr.localScale * 0.75f;
+                }
+                var t = go.GetComponent<BaseText>();
+                if (t) t.SetText("Co-op " + Plugin.Shown);
+                else { var ut = go.GetComponent<UnityEngine.UI.Text>(); if (ut) ut.text = "Co-op " + Plugin.Shown; }
+            }
+            catch (Exception e) { Plugin.Log("ui: version line: " + e.Message); }
+        }
+
         public static void SetLabel(GameObject button, string label)
         {
             var bt = button.GetComponent<BaseButtonText>();
@@ -121,41 +171,62 @@ namespace AutonautsCoop
 
     // ======================= pause menu =======================
     [HarmonyPatch(typeof(Paused), "Awake")]
+    // Text buttons in the free strip right of the Planet Scan panel, centred on the screen's height (as in the released
+    // 0.13.0 DLL). The pause screen's Quit is an icon with no text: clones of it all looked like Quit.
     static class P_PausedCoopButtons
     {
-        static readonly string[] Column = { "ContinueButton", "LoadButton", "SaveButton", "SettingsButton", "QuitButton" };
-        public static Paused Last; public static BaseButton HostButton, InviteButton, StopButton;
+        public static Paused Last; public static BaseButton HostButton, InviteButton, StopButton, HairButton, OverallsButton;
+
+        /// "Change Hair" and "Change Overalls" (Hair.cs), the first at y, the second one row lower. The menu stays open,
+        /// so they can be pressed again.
+        static void AddLook(Paused m, float y)
+        {
+            HairButton = Add(m, "Change Hair", y);
+            if (HairButton) { HairButton.SetRollover("Your character's hair colour"); m.AddAction(HairButton, g => Hair.ChangeMine("hair")); }
+            OverallsButton = Add(m, "Change Overalls", y - (Size.y + 16f));
+            if (OverallsButton) { OverallsButton.SetRollover("Your character's overalls colour"); m.AddAction(OverallsButton, g => Hair.ChangeMine("overalls")); }
+        }
+        static readonly Vector2 Size = new Vector2(190f, 70f);
+        static BaseButton Add(Paused m, string label, float y) =>
+            NativeUI.AddTextButton(m.transform, "LoadButton", label, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-14f, y), Size);
+
         static void Postfix(Paused __instance)
         {
-            Last = __instance; HostButton = InviteButton = StopButton = null;
+            Last = __instance; HostButton = InviteButton = StopButton = HairButton = OverallsButton = null;
+            NativeUI.AddVersionLine(__instance.transform);
             try
             {
                 if (!GeneralUtils.m_InGame) return;   // recordings
                 if (TestBot.Active && NativeUITest.On) NativeUI.Dump(__instance.transform, "pause");
                 if (Coop.Role == Role.Off)
                 {
-                    HostButton = NativeUI.AddMenuButton(__instance.transform, "QuitButton", "Host Multiplayer", Column);
+                    HostButton = Add(__instance, "Host Multiplayer", 0f);
                     if (HostButton) __instance.AddAction(HostButton, g =>
                     {
                         string r = NativeUI.HostNow();
-                        if (r != null) Menu.Toast(r);
                         GameStateManager.Instance.PopState();   // back to the game
+                        if (r != null) Menu.Toast(r);
                     });
                 }
                 else if (Coop.Role == Role.Host)
                 {
-                    if (SteamNet.SteamReady)
-                    {
-                        InviteButton = NativeUI.AddMenuButton(__instance.transform, "QuitButton", "Invite Friends", Column);
-                        if (InviteButton) __instance.AddAction(InviteButton, g => SteamNet.HostLobby());
-                    }
                     int n = NativeUI.Players();
-                    StopButton = NativeUI.AddMenuButton(__instance.transform, "QuitButton", "Stop Hosting" + (n > 0 ? " (" + n + (n == 1 ? " player)" : " players)") : ""), Column);
-                    if (StopButton) __instance.AddAction(StopButton, g => NativeUI.Ask("Stop hosting?",
-                        n > 0 ? "Everyone who joined goes back to their main menu. Their characters are kept with your world when you save."
-                              : "Nobody can join after this.",
-                        () => Session.StopHost("stopped from the pause menu")));
+                    bool steam = SteamNet.SteamReady;
+                    StopButton = Add(__instance, "Stop Hosting" + (n > 0 ? " (" + n + ")" : ""), steam ? -(Size.y / 2f + 8f) : 0f);
+                    if (StopButton)
+                    {
+                        StopButton.SetRollover(n == 0 ? "Nobody has joined yet" : n == 1 ? "1 player has joined" : n + " players have joined");
+                        __instance.AddAction(StopButton, g => NativeUI.Ask("Stop hosting?",
+                            n > 0 ? "Everyone who joined goes back to their main menu. Their characters are kept with your world when you save."
+                                  : "Nobody can join after this.",
+                            () => Session.StopHost("stopped from the pause menu")));
+                    }
+                    AddLook(__instance, (steam ? -(Size.y / 2f + 8f) : 0f) - (Size.y + 16f));
+                    if (!steam) return;
+                    InviteButton = Add(__instance, "Invite Friends", Size.y / 2f + 8f);
+                    if (InviteButton) __instance.AddAction(InviteButton, g => SteamNet.HostLobby());
                 }
+                else if (Coop.Role == Role.Client) AddLook(__instance, (Size.y + 16f) / 2f);
             }
             catch (Exception e) { Plugin.Log("pause menu buttons: " + e); }
         }
@@ -169,23 +240,15 @@ namespace AutonautsCoop
         static void Postfix(MainMenu __instance)
         {
             Last = __instance; Button = null;
+            NativeUI.AddVersionLine(__instance.transform);
             try
             {
                 if (TestBot.Active && NativeUITest.On) NativeUI.Dump(__instance.transform, "main");
                 // "New World" and "Load World" sit at the bottom left and right of centre ("Continue" in the middle
                 // when there is a last save): "Multiplayer" goes in the middle, one row up when Continue shows
-                var load = __instance.transform.Find("LoadButton");
-                if (!load) return;
-                var go = UnityEngine.Object.Instantiate(load.gameObject, __instance.transform, false);
-                go.name = "CoopMultiplayerButton";
-                go.SetActive(true);
-                // text only: hide the picture the Load button has, let the text use the whole button
-                foreach (Transform c in go.transform)
-                    if (c.name != "Shadow" && c.name != "Back" && c.name != "Border" && c.name != "Text") c.gameObject.SetActive(false);
-                var tr = go.transform.Find("Text") ? go.transform.Find("Text").GetComponent<RectTransform>() : null;
-                if (tr) { tr.anchorMin = Vector2.zero; tr.anchorMax = Vector2.one; tr.offsetMin = new Vector2(10, 5); tr.offsetMax = new Vector2(-10, -5); tr.anchoredPosition = Vector2.zero; }
-                NativeUI.SetLabel(go, "Multiplayer");
-                Button = go.GetComponent<BaseButton>();
+                Button = NativeUI.AddTextButton(__instance.transform, "LoadButton", "Multiplayer", new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 20f), new Vector2(240f, 80f));
+                if (!Button) return;
+                var go = Button.gameObject;
                 var ct = __instance.transform.Find("ContinueButton"); cont = ct ? ct.gameObject : null;
                 Place();
                 __instance.RegisterGadget(Button);
@@ -302,6 +365,16 @@ namespace AutonautsCoop
 
         static Item Make(string text)
         {
+            var go = MakePanel(text, 1f);
+            if (!go) return null;
+            go.transform.SetAsLastSibling();
+            return new Item { Go = go };
+        }
+
+        /// The game's warning panel with this text, its own follow-the-mouse behaviour removed. `pivotY` 1: the panel
+        /// hangs below the object's position (notices); 0: it sits above it (labels over bots). Null without a HUD.
+        public static GameObject MakePanel(string text, float pivotY, string heading = "Multiplayer")
+        {
             var root = Root();
             if (!root) return null;
             if (!prefab) prefab = AssetManager.LoadPrefab("Prefabs/Hud/Rollovers/WarningRollover");
@@ -315,17 +388,18 @@ namespace AutonautsCoop
             panel.transform.localScale = Vector3.one;
             var title = panel.transform.Find("Title").GetComponent<BaseText>();
             title.SetText(text);
+            // the panel's other text (the warning's own heading) would show the game's leftover text
+            foreach (var other in panel.GetComponentsInChildren<BaseText>(true)) if (other != title) other.SetText(heading);
             float w = Mathf.Clamp(title.GetPreferredWidth() + 40f, 200f, 900f);
             panel.SetWidth(w);
             var rt = go.GetComponent<RectTransform>();
             rt.anchorMin = rt.anchorMax = new Vector2(0.5f, 1f);
-            rt.pivot = new Vector2(0.5f, 1f);
+            rt.pivot = new Vector2(0.5f, pivotY);
             // the panel sits inside its root with an offset (rollovers grow down-left of the mouse): centre it
             var pr = panel.GetComponent<RectTransform>();
-            pr.anchorMin = pr.anchorMax = pr.pivot = new Vector2(0.5f, 1f);
+            pr.anchorMin = pr.anchorMax = pr.pivot = new Vector2(0.5f, pivotY);
             pr.anchoredPosition = Vector2.zero;
-            go.transform.SetAsLastSibling();
-            return new Item { Go = go };
+            return go;
         }
 
         public static bool Show(string text)

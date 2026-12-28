@@ -44,7 +44,7 @@ namespace AutonautsCoop
             }
             catch (Exception e) { Plugin.Log("diag init: " + e.Message); }
             Log("garbage collector: GC_FREE_SPACE_DIVISOR=" + (Environment.GetEnvironmentVariable("GC_FREE_SPACE_DIVISOR") ?? "(default)"));
-            Log("AutonautsCoop " + Plugin.Version + " diagnostics" + (On ? "" : " OFF") + "  " + SystemInfo.operatingSystem + "  " + SystemInfo.processorType + "  RAM " + SystemInfo.systemMemorySize + " MB  GPU " + SystemInfo.graphicsDeviceName);
+            Log("AutonautsCoop " + Plugin.Shown + " diagnostics" + (On ? "" : " OFF") + "  " + SystemInfo.operatingSystem + "  " + SystemInfo.processorType + "  RAM " + SystemInfo.systemMemorySize + " MB  GPU " + SystemInfo.graphicsDeviceName);
             if (NetSim.LagMs > 0 || NetSim.JitterMs > 0) Log("SIMULATED LAG: " + NetSim.LagMs + " ms + up to " + NetSim.JitterMs + " ms jitter, each way");
         }
 
@@ -71,7 +71,7 @@ namespace AutonautsCoop
         static string T(TileCoord t) => t.x + "," + t.y;
 
         // ---------------- joiner/host: actions over the wire ----------------
-        static readonly HashSet<string> quiet = new HashSet<string> { "look", "need", "chk", "mb", "hostlog", "lock" };
+        static readonly HashSet<string> quiet = new HashSet<string> { "look", "need", "chk", "mb", "hostlog", "lock", "qev" };   // (qev: Quests logs its own short line)
 
         /// Joiner: an action left for the host.
         public static void Out(string json)

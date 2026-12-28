@@ -32,12 +32,17 @@ namespace AutonautsCoop
             return CollectionManager.Instance.GetCollection("Savable");
         }
 
+        /// True while the mod itself saves an object (change detection runs every few frames on the host).
+        public static bool ModSaving;
+
         public static string SaveObject(BaseClass b, out string saveName)
         {
             var n = new JSONObject();
             saveName = ObjectTypeList.Instance.GetSaveNameFromIdentifier(b.m_TypeIdentifier);
             n["ID"] = saveName;
-            b.GetComponent<Savable>().Save(n);
+            ModSaving = true;   // a few game Save methods change state (AnimalBee): see P_BeeKeepFlower
+            try { b.GetComponent<Savable>().Save(n); }
+            finally { ModSaving = false; }
             return n.ToString();
         }
 
@@ -173,6 +178,7 @@ namespace AutonautsCoop
         static readonly Dictionary<int, int> sentHash = new Dictionary<int, int>();
         static readonly List<string> upText = new List<string>();
         static readonly Dictionary<int, Vector3> sentPos = new Dictionary<int, Vector3>();
+        static readonly Dictionary<int, float> sentYaw = new Dictionary<int, float>();   // turning in place goes out too (0.13.12)
         static readonly List<int[]> tileQ = new List<int[]>();
         static readonly List<int> plotQ = new List<int>();
         static float nextScan, nextMove, nextDigest;
@@ -188,14 +194,14 @@ namespace AutonautsCoop
             HostPlayerUID = Persist.HostUid >= 0 && ObjectTypeList.Instance.GetObjectFromUniqueID(Persist.HostUid, false) ? Persist.HostUid
                           : players.Count > 0 ? players[0].m_UniqueID : -1;
             Persist.HostUid = HostPlayerUID;
-            sentHash.Clear(); sentPos.Clear(); Scan.Spread();   // (keep what Scan.Warm prepared before hosting; stale entries are re-saved as found)
+            sentHash.Clear(); sentPos.Clear(); sentYaw.Clear(); Scan.Spread();   // (keep what Scan.Warm prepared before hosting; stale entries are re-saved as found)
             foreach (var pl in players) if (pl) Plugin.Log("  player uid " + pl.m_UniqueID + " type " + pl.GetType().Name + " active " + pl.gameObject.activeInHierarchy + " tile " + pl.GetComponent<TileCoordObject>().m_TileCoord.x + "," + pl.GetComponent<TileCoordObject>().m_TileCoord.y + " name " + pl.name);
             Plugin.Log("host player uid " + HostPlayerUID + " tile " + (players.Count > 0 ? players[0].GetComponent<TileCoordObject>().m_TileCoord.x + "," + players[0].GetComponent<TileCoordObject>().m_TileCoord.y : "-")
                 + " pos " + (players.Count > 0 ? players[0].transform.position.ToString() : "-") + " map " + TileManager.Instance.m_TilesWide + "x" + TileManager.Instance.m_TilesHigh
                 + " players " + players.Count + " state " + GameStateManager.Instance.GetActualState());
         }
 
-        public static void OnPeerJoined(Peer p)
+        public static void OnPeerJoined(Peer p, bool announce = true)
         {
             // Spawn a FarmerPlayer for this peer next to the host's player.
             Persist.Ensure();
@@ -218,21 +224,40 @@ namespace AutonautsCoop
                 var host = ObjectTypeList.Instance.GetObjectFromUniqueID(HostPlayerUID, false);
                 var tc = host ? host.GetComponent<TileCoordObject>().m_TileCoord : new TileCoord(0, 0);
                 var spawn = FreeTileNear(tc);
-                var fp = ObjectTypeList.Instance.CreateObjectFromIdentifier(ObjectType.FarmerPlayer, spawn.ToWorldPositionTileCentered(), Quaternion.identity);
+                // the host may be in a screen that hides the HUD indicators (the new player's PostCreate then threw
+                // and the joiner was never told which character is theirs)
+                var fp = WithIndicatorsActive(() => ObjectTypeList.Instance.CreateObjectFromIdentifier(ObjectType.FarmerPlayer, spawn.ToWorldPositionTileCentered(), Quaternion.identity));
                 uid = fp.m_UniqueID;
                 PeerPlayers[p] = uid;
                 Persist.Seats[Persist.Key(p)] = uid;
                 Plugin.Log("spawned FarmerPlayer uid " + uid + " for peer " + p.Id);
             }
-            Session.Notify(p.Name + " joined the game", p);
-            // The snapshot was captured before the spawn, so force a full resend of what changed.
+            // Tell the joiner which character is theirs before anything else can fail.
+            SendYou(p, uid);
+            if (announce) { try { Session.Notify(p.Name + " joined the game", p); } catch (Exception e) { Plugin.Log("join notice failed: " + e.Message); } }
+        }
+
+        static void SendYou(Peer p, int uid)
+        {
             var info = new JSONObject();
             info["you"] = uid;
             info["key"] = "peer" + p.Id;
             p.Send(Msg.Info, info.ToString());
-            // Make sure the new player goes out in the next batch.
+            // The snapshot was captured before the spawn: make sure the player goes out in the next batch.
             sentHash.Remove(uid); Scan.Force(uid);
             nextScan = 0;
+        }
+
+        /// Players and bots create HUD indicators under HudManager's indicator root in PostCreate. Some screens
+        /// (inventory, teaching) hide that root, so the indicator's Awake hasn't run and PostCreate throws.
+        /// Briefly make the root active while creating.
+        static T WithIndicatorsActive<T>(Func<T> make)
+        {
+            var reactivate = new List<GameObject>();
+            var root = HudManager.Instance ? HudManager.Instance.m_IndicatorsRootTransform : null;
+            for (var t = root; t != null; t = t.parent) if (!t.gameObject.activeSelf) { t.gameObject.SetActive(true); reactivate.Add(t.gameObject); }
+            try { return make(); }
+            finally { foreach (var g in reactivate) g.SetActive(false); }
         }
 
         /// Called right before a snapshot: flush pending changes to existing peers, then mark the current
@@ -309,7 +334,7 @@ namespace AutonautsCoop
                 }
                 var gone = new List<int>();
                 foreach (var uid in sentHash.Keys) if (!seen.Contains(uid)) gone.Add(uid);
-                foreach (var uid in gone) { sentHash.Remove(uid); sentPos.Remove(uid); rm.Add(uid); }
+                foreach (var uid in gone) { sentHash.Remove(uid); sentPos.Remove(uid); sentYaw.Remove(uid); rm.Add(uid); }
                 if (rm.Count > 0) msg["rm"] = rm;
                 if (tileQ.Count > 0)
                 {
@@ -339,10 +364,14 @@ namespace AutonautsCoop
                     // strip the walking hop (FarmerStateMove adds it on top of the path position); joiners add their own
                     var f = b as Farmer;
                     if (f && f.m_State == Farmer.State.Moving) pos.y -= Anim.Hop(b, f.m_StateTimer);
-                    if (sentPos.TryGetValue(b.m_UniqueID, out var old) && (old - pos).sqrMagnitude < 0.0004f) continue;
-                    sentPos[b.m_UniqueID] = pos;
+                    float yaw = b.transform.eulerAngles.y;
+                    // a farmer turning where it stands (a joiner's character facing its owner's cursor, anyone turning
+                    // to what it works on) goes out too: only moves did, and the joiner kept the old way
+                    if (sentPos.TryGetValue(b.m_UniqueID, out var old) && (old - pos).sqrMagnitude < 0.0004f
+                        && (!(b is Farmer) || (sentYaw.TryGetValue(b.m_UniqueID, out var oy) && Mathf.Abs(Mathf.DeltaAngle(oy, yaw)) < 3f))) continue;
+                    sentPos[b.m_UniqueID] = pos; sentYaw[b.m_UniqueID] = yaw;
                     var a = new JSONArray();
-                    a.Add(b.m_UniqueID); a.Add(pos.x); a.Add(pos.y); a.Add(pos.z); a.Add(b.transform.eulerAngles.y);
+                    a.Add(b.m_UniqueID); a.Add(pos.x); a.Add(pos.y); a.Add(pos.z); a.Add(yaw);
                     mv.Add(a);
                 }
                 if (mv.Count > 0) { if (msg == null) msg = new JSONObject(); msg["mv"] = mv; }
@@ -362,6 +391,8 @@ namespace AutonautsCoop
                 if (ip.Count > 0) { if (msg == null) msg = new JSONObject(); msg["ip"] = ip; }
                 var an = Anim.HostTake();
                 if (an != null) { if (msg == null) msg = new JSONObject(); msg["an"] = an; }
+                var fx = Fx.HostTake();   // the world's reactions (a tree shaking as it is chopped): JoinerVisuals.cs
+                if (fx != null) { if (msg == null) msg = new JSONObject(); msg["fx"] = fx; }
             }
 
             double t2 = Prof.Now; Prof.Add("movement", t2 - t1); Prof.Alloc("movement", mm); mm = Prof.Mem;
@@ -447,6 +478,13 @@ namespace AutonautsCoop
                 return;
             }
             if ((string)n0["a"] == "hostlog") { BugReport.HostSendLog(from); return; }
+            if ((string)n0["a"] == "whoami")
+            {
+                // the joiner never got told which character is theirs: tell it again (and make one if it has none)
+                if (PeerPlayers.TryGetValue(from, out int mine) && ObjectTypeList.Instance.GetObjectFromUniqueID(mine, false)) SendYou(from, mine);
+                else { Plugin.Log("peer " + from.Id + " (" + from.Name + ") has no character; making one"); PeerPlayers.Remove(from); OnPeerJoined(from, false); }
+                return;
+            }
             if ((string)n0["a"] == "need")
             {
                 // A client lost track of these objects; resend them in the next scan.
@@ -515,7 +553,9 @@ namespace AutonautsCoop
                 return;
             }
             if ((string)n0["a"] == "lock") { Locks.HostSet("peer" + from.Id, from.Name, n0["w"].AsInt); return; }
-            if ((string)n0["a"] == "bot_script" || (string)n0["a"] == "learn_start" || (string)n0["a"] == "teach_on" || ((string)n0["a"]).StartsWith("wi_"))
+            if ((string)n0["a"] == "outfit") { Hair.HostRequest(from, (string)n0["part"], n0["i"].AsInt); return; }
+            if ((string)n0["a"] == "qev") { Quests.HostEvents(n0, from); return; }   // milestone events from the joiner's screens   // ("look" is where a character faces: Feel.cs)
+            if ((string)n0["a"] == "bot_script" || (string)n0["a"] == "learn_start" || (string)n0["a"] == "teach_on" || (string)n0["a"] == "bot_drop" || (string)n0["a"] == "bot_call" || ((string)n0["a"]).StartsWith("wi_"))
                 if (!Locks.HostAllowed("peer" + from.Id, n0["w"].AsInt)) { Plugin.Log((string)n0["a"] + " refused: bot locked by " + Locks.Table[n0["w"].AsInt]); Diag.Log("  refused: bot " + n0["w"].AsInt + " is being programmed by " + Locks.Table[n0["w"].AsInt]); return; }
             if (Build.HostApply((string)n0["a"], n0, from)) return;
             if (!PeerPlayers.TryGetValue(from, out int uid)) { Diag.Log("  ignored: " + from.Name + " has no character yet"); return; }
@@ -565,6 +605,8 @@ namespace AutonautsCoop
         static readonly Dictionary<int, Vector3> basePos = new Dictionary<int, Vector3>();
         static readonly Dictionary<int, float> movingUntil = new Dictionary<int, float>();
         public static bool IsMovingOnClient(int uid) => movingUntil.TryGetValue(uid, out float t) && Time.realtimeSinceStartup < t + 1f;
+        /// The way the host has this object facing (its last "mv"), if it sent one.
+        public static bool HostYaw(int uid, out float yaw) => targetRot.TryGetValue(uid, out yaw);
 
         public static void QueueEarlyDelta(byte[] d) { early.Add(d); }
 
@@ -669,6 +711,8 @@ namespace AutonautsCoop
                 if (wo != null && !wo.IsNull) { WorldState.ClientApply(wo); return; }
                 var anim = n["an"];
                 if (anim != null && !anim.IsNull) Anim.ClientPlay(anim.AsArray);
+                var fxs = n["fx"];
+                if (fxs != null && !fxs.IsNull) Fx.ClientPlay(fxs.AsArray);
                 var ae = n["ae"];
                 if (ae != null && !ae.IsNull) { ApplyDigest(ae.AsArray); return; }
                 var rm = n["rm"];
@@ -704,7 +748,11 @@ namespace AutonautsCoop
                 if (pv != null) foreach (JSONNode i in pv.AsArray)
                 {
                     var plot = PlotManager.Instance.m_Plots[i.AsInt];
-                    if (!plot.m_Visible) plot.SetVisible(true, true);
+                    if (plot.m_Visible) continue;
+                    // no uncover effect: it fades on the game clock, which is frozen on the joiner, so it stayed over the
+                    // newly explored area for good (the area looked washed out, white). Its sound still plays.
+                    plot.SetVisible(true, false);
+                    try { AudioManager.Instance.StartEvent("PlotAppear"); } catch { }
                 }
                 var ipl = n["ip"];
                 if (ipl != null) { var ia = ipl.AsArray; for (int i = 0; i + 1 < ia.Count; i += 2) SetLine(ia[i].AsInt, ia[i + 1].AsInt); }
@@ -719,7 +767,11 @@ namespace AutonautsCoop
                     Smooth.Add(uid, np, a[4].AsFloat);
                 }
             }
-            finally { ObjectTypeList.m_Loading = false; Applying = false; }
+            finally
+            {
+                try { SweepOrphans(); } catch (Exception e) { Plugin.Log("orphans: " + e.Message); }
+                ObjectTypeList.m_Loading = false; Applying = false;
+            }
         }
 
         static void SetLine(int uid, int line)
@@ -784,6 +836,7 @@ namespace AutonautsCoop
         }
 
         public static int StatDigests, StatDigestFixes;
+        static readonly Dictionary<int, int> digestAsked = new Dictionary<int, int>();
         static readonly Dictionary<int, float> recentApply = new Dictionary<int, float>();
         public static void MarkRecent(int uid) { if (uid > 0) recentApply[uid] = Time.realtimeSinceStartup; }
         static void ApplyDigest(JSONArray arr)
@@ -810,7 +863,16 @@ namespace AutonautsCoop
             }
             if (need.Count > 0)
             {
-                Plugin.Log("digest: requesting " + need.Count + " objects");
+                // which ones (a UID asked for again and again never ends up like the host's: worth a look in the logs)
+                var which = new System.Text.StringBuilder();
+                foreach (JSONNode u in need)
+                {
+                    int id = u.AsInt; digestAsked.TryGetValue(id, out int times); digestAsked[id] = ++times;
+                    if (times != 1 && times != 3 && times != 10 && times % 100 != 0) continue;
+                    var ob = ObjectTypeList.Instance.GetObjectFromUniqueID(id, false);
+                    which.Append(' ').Append(id).Append(' ').Append(ob ? ob.m_TypeIdentifier.ToString() : "(not here)").Append(" x").Append(times);
+                }
+                Plugin.Log("digest: requesting " + need.Count + " objects" + (which.Length > 0 ? ":" + which : ""));
                 var r = new JSONObject(); r["a"] = "need"; r["u"] = need; Coop.I.Client.Host.Send(Msg.Input, r.ToString());
             }
             StatDigestFixes += need.Count + extra.Count;
@@ -827,6 +889,7 @@ namespace AutonautsCoop
                 try { MapManager.Instance.RemoveBuilding(bld); BuildingManager.Instance.RefreshBuilding(bld); }
                 catch (Exception e) { Plugin.Log("map remove failed for " + b.m_UniqueID + ": " + e.Message); }
             }
+            if (b is Converter cvd) MachineFx.Stop(cvd);
             b.StopUsing();
             destroyedLastBatch = true;
         }
@@ -843,6 +906,7 @@ namespace AutonautsCoop
             int uid = o["UID"].AsInt;
             Scan.Force(uid);   // re-check it at the next digest
             recentApply[uid] = Time.realtimeSinceStartup;
+            SeeThrough.Mark(uid);
             if (uid == Teach.EditingUid()) { frozenSkipped = uid; return; }   // the editor UI holds this bot
             var b = ObjectTypeList.Instance.GetObjectFromUniqueID(uid, false);
             bool reselect = Coop.Role == Role.Client && Teach.IsSelected(b);
@@ -856,10 +920,13 @@ namespace AutonautsCoop
         /// check failed, and the character was rebuilt (closing the joiner's building screen mid-use).
         /// What a farmer holds (hands, pockets, upgrades, clothes): its held objects sit under it. Found directly
         /// instead of saving the whole bot (program and all) just to read the UIDs out of the text.
-        static List<int> HeldUids(BaseClass b)
+        /// The items themselves, not their UIDs: an item that was put into a machine on the host can already sit there
+        /// in our copy (applied first) under the same UID, and looking the UID up then removed it from the machine
+        /// (only what our copy of the farmer really holds is cleared).
+        static List<Holdable> HeldObjects(BaseClass b)
         {
-            var l = new List<int>();
-            foreach (var h in b.GetComponentsInChildren<Holdable>(true)) if (h && h != b && h.m_UniqueID > 0) l.Add(h.m_UniqueID);
+            var l = new List<Holdable>();
+            foreach (var h in b.GetComponentsInChildren<Holdable>(true)) if (h && h != b && h.m_UniqueID > 0) l.Add(h);
             return l;
         }
         static void KeepEngaged(BaseClass b, JSONNode o, BaseClass before)
@@ -867,23 +934,80 @@ namespace AutonautsCoop
             var f = b as Farmer;
             if (!f) return;
             int want = o["Engaged"] != null && !o["Engaged"].IsNull ? o["Engaged"].AsInt : -1;
-            if (want <= 0) { if (f.m_EngagedObject) f.m_EngagedObject = null; return; }   // done with it on the host (Load doesn't clear it)
+            if (want <= 0)
+            {
+                // done with it on the host (Load doesn't clear it). End the local Engaged state too: Engaged with no
+                // object made FarmerPlayer.AutoAction throw every frame on the joiner (after building something)
+                EndLocalEngaged(f);
+                if ((object)f.m_EngagedObject != null) f.m_EngagedObject = null;
+                return;
+            }
             if (f.m_EngagedObject) return;
             var e = before && before.m_UniqueID == want ? before : ObjectTypeList.Instance.GetObjectFromUniqueID(want, false);
             var a = e ? e.GetComponent<Actionable>() : null;
             if (a) { f.m_EngagedObject = a; StatKeptEngaged++; }
         }
+        /// The joiner's copy of a farmer left in the Engaged state (the game's Load engages from "Engaged" through
+        /// UpdateUniqueIDs; our sync clears the object when the host is done). Back to None, as the game's disengage does.
+        public static void EndLocalEngaged(Farmer f)
+        {
+            if (!f || f.m_State != Farmer.State.Engaged) return;
+            try { f.SetState(Farmer.State.None); }
+            catch (Exception e) { f.m_State = Farmer.State.None; Plugin.Log("reset engaged state of " + f.m_UniqueID + ": " + e.Message); }
+        }
+
+        /// A plant (or anything else the game lets sleep) changed by a host update: wake it. Sleeping objects are drawn
+        /// from their plot's merged mesh, which still showed the old look, and only an awake plant re-reads its growth
+        /// (a growing tree sets its size in Update from the timer it loaded). It goes back to sleep on its own.
+        static void WakeToShow(BaseClass b)
+        {
+            try { var t = b as TileCoordObject; if (t && t.m_SleepRequested) t.Wake(); }
+            catch (Exception e) { Plugin.Log("wake " + b.m_UniqueID + ": " + e.Message); }
+        }
+
+        /// The host finished a blueprint: the building it was making is a building of its own now. Our copy is still the
+        /// see-through model the blueprint held (the game's EndCreating, which makes it solid, only ran on the host) and it
+        /// saves the same text, so the checks below took it as up to date. True when our copy is that leftover.
+        static bool FinishedBlueprintLeftover(BaseClass b, JSONNode o)
+        {
+            if (!(b is Building bl) || !bl.m_Blueprint || b is ConverterFoundation) return false;
+            if (ObjectTypeList.Instance.GetIdentifierFromSaveName(o["ID"], false) == ObjectType.ConverterFoundation) return false;
+            // still inside a live blueprint here: not finished yet (or the host re-sent a part of one)
+            var cf = b.transform.parent ? b.transform.parent.GetComponentInParent<ConverterFoundation>() : null;
+            return !(cf && cf.m_UniqueID > 0 && cf.m_NewBuilding == bl);
+        }
+
         static void UpsertInner(JSONNode o, int uid, BaseClass b, string raw = null)
         {
             string want = raw ?? o.ToString();
+            if (b && FinishedBlueprintLeftover(b, o))
+            {
+                Plugin.Log("finished blueprint " + uid + " " + (string)o["ID"] + ": made anew (our copy was still see-through)");
+                Destroy(b); StatRecreated++;
+                Create(o);
+                return;
+            }
             // Already exactly what the host has (e.g. everything the host re-sends right after a join): nothing to do.
             // Rebuilding those (blueprints with their building-to-be, bots carrying things) cost ~700 rebuilds and a
             // second-long stall on a big base, and briefly took the joiner's own character away.
             if (b && applied.TryGetValue(uid, out var ap) && ap.Key == b && ap.Value == StableW(b, want).GetHashCode()
                 && !(b.transform.parent && b.transform.parent.GetComponentInParent<BaseClass>())) { StatSame++; StatSameCached++; return; }
             if (b && (bool)b.GetComponent<Savable>() && b.m_TypeIdentifier == ObjectTypeList.Instance.GetIdentifierFromSaveName(o["ID"], false)
-                && !(b.transform.parent && b.transform.parent.GetComponentInParent<BaseClass>())
-                && Stable(b, SaveObject(b, out _)) == StableW(b, want)) { StatSame++; Applied(b, uid, StableW(b, want)); return; }
+                && !(b.transform.parent && b.transform.parent.GetComponentInParent<BaseClass>()))
+            {
+                string mineS;
+                try { mineS = Stable(b, SaveObject(b, out _)); }
+                catch (Exception e)
+                {
+                    // our copy is broken (a blueprint whose load stopped half way has no building-to-be, and its Save
+                    // throws): every update of it failed until the host removed it. Make it anew from the host's data.
+                    Plugin.Log("our copy of " + (string)o["ID"] + " " + uid + " could not be saved (" + e.Message + "): made anew");
+                    Destroy(b); StatRecreated++; Count("broken:" + (string)o["ID"], uid);
+                    Create(o);
+                    return;
+                }
+                if (mineS == StableW(b, want)) { StatSame++; Applied(b, uid, StableW(b, want)); return; }
+            }
             var nested = new List<int>();
             CollectUIDs(want, uid, nested);
             // a blueprint's building-to-be is created by its Load and only named by "NewID"
@@ -912,8 +1036,7 @@ namespace AutonautsCoop
                     try
                     {
                         // what our copy holds that the host's no longer does (used up, put down): remove it too
-                        var hadN = HeldUids(b);
-                        foreach (var c in hadN) { if (nested.Contains(c)) continue; var cb = ObjectTypeList.Instance.GetObjectFromUniqueID(c, false); if (!cb || cb == b) continue; var hold = cb.transform.parent ? cb.transform.parent.GetComponentInParent<Farmer>() : null; if (hold && hold != b) continue; Destroy(cb); }
+                        foreach (var h in HeldObjects(b)) if (!nested.Contains(h.m_UniqueID)) Destroy(h);
                         ClearHeld(b.GetComponent<Farmer>());
                         foreach (var c in nested) FreeUid(c);   // what it now holds keeps the host's UID (stale entries made Load pick new ones)
                         ResetRuntime(b);
@@ -984,9 +1107,7 @@ namespace AutonautsCoop
                         if (b is Farmer)
                         {
                             // it put something down on the host: drop what our copy still holds before reloading
-                            var had = HeldUids(b);
-                            // only what our copy still really holds: the same UID may already be in someone else's hands (applied first)
-                            foreach (var c in had) { var cb = ObjectTypeList.Instance.GetObjectFromUniqueID(c, false); if (!cb || cb == b) continue; var hold = cb.transform.parent ? cb.transform.parent.GetComponentInParent<Farmer>() : null; if (hold && hold != b) continue; Destroy(cb); }
+                            foreach (var h in HeldObjects(b)) Destroy(h);
                             ClearHeld(b.GetComponent<Farmer>());
                         }
                         else if (b is Converter cvx && cvx.m_Ingredients != null && cvx.m_Ingredients.Count > 0)
@@ -995,7 +1116,7 @@ namespace AutonautsCoop
                             foreach (var h in cvx.m_Ingredients) if (h) Destroy(h);
                             cvx.m_Ingredients.Clear();
                         }
-                        if (b is Converter cvq) QuietIdle(cvq);
+                        if (b is Converter cvq) QuietIdleFor(cvq, o);
                         ResetRuntime(b);
                         // Savable.Load re-registers the UID (ChangeActionable); unregister first or it allocates a new one.
                         if (ObjectTypeList.Instance.GetObjectFromUniqueID(uid, false) == b) ObjectTypeList.Instance.RemoveActionable(b);
@@ -1007,6 +1128,7 @@ namespace AutonautsCoop
                         // plants (and storage) apply part of what they load only on Refresh, as after the game's own load
                         if (!(b is Farmer)) b.GetComponent<Actionable>().SendAction(new ActionInfo(ActionType.Refresh, default(TileCoord)));
                         ApplyStored(b, o);
+                        WakeToShow(b);
                         // Load only notes a bird's tree when it has one; one that left its tree on the host kept it here
                         if (b is AnimalBird abd && (o["Tree"] == null || o["Tree"].IsNull || o["Tree"].AsInt == 0)) birdTree(abd) = null;
                         string kindM = "in-place " + (string)o["ID"];
@@ -1083,16 +1205,19 @@ namespace AutonautsCoop
                 }
                 var cv = bld as Converter;
                 if (ingArr != null && ingArr.Count > 0 && !cv) return No(o, "ingredients on a non-converter");
-                if (cv && !cf) QuietIdle(cv);   // see QuietIdle: Load's SetState would otherwise finish the conversion here
+                if (cv && !cf) QuietIdleFor(cv, o);   // see QuietIdle: Load's SetState would otherwise finish the conversion here
                 if (cv && cv.m_Ingredients != null)
                 {
                     foreach (var h in cv.m_Ingredients) if (h) Destroy(h);
                     cv.m_Ingredients.Clear();
                 }
-                if (ingArr != null) foreach (JSONNode e in ingArr) { int u = e["UID"].AsInt; if (u > 0) FreeUid(u); }
+                // the host put these in: our copy can still show them in a bot's hands or on the ground (that copy kept
+                // the UID, so the building's load gave its item a temporary one, the check failed and the building was
+                // rebuilt, whose load then hit "Plot x,y already contains object ...": the red error box)
+                if (ingArr != null) foreach (JSONNode e in ingArr) { int u = e["UID"].AsInt; if (u > 0) TakeInto(u, bld); }
                 if (cf)
                 {
-                    QuietIdle(cf); InPlaceFoundation = cf;   // load from idle: leaving "building" runs the stage-finished code
+                    QuietIdleFor(cf, o); InPlaceFoundation = cf;   // load from idle: leaving "building" runs the stage-finished code
                     // its Load registers the building-to-be under NewID again: take it out first (else "same key" part-way)
                     if (ObjectTypeList.Instance.GetObjectFromUniqueID(newId, false) == cf.m_NewBuilding) ObjectTypeList.Instance.RemoveActionable(cf.m_NewBuilding);
                 }
@@ -1103,12 +1228,31 @@ namespace AutonautsCoop
                 // completes, so the capped copy never matched and the blueprint was rebuilt right before it turned into
                 // the finished building (most of the joiner's rebuilds on BRAVO)
                 if (cf && o["Stage"] != null && !o["Stage"].IsNull) cf.m_Stage = o["Stage"].AsInt;
+                // an item that still came out with a temporary UID gets the host's (else the check fails and the
+                // building is rebuilt)
+                if (cv && ingArr != null && cv.m_Ingredients != null)
+                    for (int i = 0; i < ingArr.Count && i < cv.m_Ingredients.Count; i++)
+                    {
+                        var ingObj = cv.m_Ingredients[i]; int wantU = ingArr[i]["UID"].AsInt;
+                        if (ingObj && wantU > 0 && ingObj.m_UniqueID != wantU) Rekey(ingObj, wantU, bld);
+                    }
                 for (int i = 0; i < nl; i++)
                 {
                     var l = bld.m_Levels[i];
                     if (ObjectTypeList.Instance.GetObjectFromUniqueID(l.m_UniqueID, false) == l) ObjectTypeList.Instance.RemoveActionable(l);
+                    // a level's Load puts it on its tile at ground height: a stack of crates collapsed into one on the
+                    // joiner at every count change. Put it back at its height in the stack, as the game's stacking does
+                    // (the base's height, plus each level's below it, when it stacks).
+                    var stackedAt = l.transform.position;
                     l.GetComponent<Savable>().Load(lvArr[i]);
                     l.GetComponent<Savable>().PostLoad();
+                    if (l.CanStack())
+                    {
+                        float up = bld.m_LevelHeight;
+                        if (bld.CanStack()) for (int j = 0; j < i; j++) up += bld.m_Levels[j].m_LevelHeight;
+                        stackedAt = l.transform.position; stackedAt.y = bld.transform.position.y + up;
+                    }
+                    l.transform.position = stackedAt;
                 }
                 ApplyStored(bld, o);
                 string kindB = "building " + (string)o["ID"];
@@ -1279,9 +1423,23 @@ namespace AutonautsCoop
         /// blueprint stage, and fires the mods' "converter complete" callback on the joiner. Put it back to Idle first,
         /// as a fresh copy would be, stopping the working sound it would otherwise leave playing.
         static readonly Dictionary<Type, System.Reflection.FieldInfo> soundField = new Dictionary<Type, System.Reflection.FieldInfo>();
+        /// QuietIdle, unless the host has the machine in the state ours is in: then it stays as it is (its Load's
+        /// SetState to that same state does nothing on the joiner, P_ClientSameState). Putting a working machine to
+        /// idle and back at every update of it restarted it each time: its effects were made again and again (a blueprint
+        /// or bot assembler a joiner was using threw out dust all the time) and its sound and stance started over.
+        static void QuietIdleFor(Converter c, JSONNode o)
+        {
+            if (!c) return;
+            int want = o != null && o["State"] != null && !o["State"].IsNull ? o["State"].AsInt : 0;
+            if ((int)c.m_State == want) return;
+            QuietIdle(c);
+        }
+
         static void QuietIdle(Converter c)
         {
             if (!c || c.m_State == Converter.State.Idle) return;
+            if (c.m_State == Converter.State.Converting) MachineAnim.Rest(c);   // stand as it did before it started working
+            MachineFx.Stop(c);   // and the effects it made as it started (the game's "finished" code isn't run here)
             try
             {
                 var t = c.GetType();
@@ -1330,21 +1488,127 @@ namespace AutonautsCoop
         static void FreeUid(int uid)
         {
             if (uidList == null) uidList = Traverse.Create(typeof(ObjectTypeList)).Field("m_UniqueIDList").GetValue<Dictionary<int, BaseClass>>();
-            if (uidList == null || !uidList.TryGetValue(uid, out var held)) return;
-            if (held && held.gameObject.activeInHierarchy && held.m_UniqueID == uid) { Destroy(held); if (!uidList.ContainsKey(uid)) return; }
+            if (uidList == null || !uidList.TryGetValue(uid, out var held))
+            {
+                // nothing registered, but a plot can still list an object under it (one that changed UID or went back
+                // to the game's pool while on the map): the next object placed there with this UID hit "Plot x,y
+                // already contains object ..." (the game's red error box) and its load stopped half way
+                int n = SweepPlots(uid);
+                if (n > 0 && ++StatStalePlot <= 30) Plugin.Log("freed stale plot entry for UID " + uid);
+                return;
+            }
+            if (held && held.gameObject.activeInHierarchy && held.m_UniqueID == uid) { Destroy(held); if (!uidList.ContainsKey(uid)) { SweepPlots(uid); return; } }
             uidList.Remove(uid);
             var ids = Traverse.Create(typeof(ObjectTypeList)).Field("m_UniqueIDs").GetValue<Dictionary<BaseClass, int>>();
             if (ids != null && (object)held != null) ids.Remove(held);
             StatStaleUids++;
-            var pm = PlotManager.Instance;
-            if (pm && pm.m_Plots != null)
-                foreach (var p in pm.m_Plots)
-                    if (p && p.m_Objects != null && p.m_Objects.TryGetValue(uid, out var po))
-                    {
-                        p.m_Objects.Remove(uid);
-                        if (p.m_ObjectDictionary != null && (object)po != null) foreach (var l in p.m_ObjectDictionary.Values) l.Remove(po);
-                    }
+            SweepPlots(uid);
             if (StatStaleUids <= 50) Plugin.Log("freed stale UID " + uid + " (held by " + ((object)held == null ? "nothing" : held ? held.m_TypeIdentifier + (held.gameObject.activeInHierarchy ? "" : ", inactive") : "a destroyed object") + ")");
+        }
+        public static int StatStalePlot, StatTakenInto, StatOrphans, StatPlotDupes;
+
+        /// The host says item `u` is now inside `into` (a machine's ingredient, a blueprint's material). Whatever our
+        /// copy still has under that UID somewhere else (in a bot's hands, on the ground) goes, as the host's did.
+        static void TakeInto(int u, BaseClass into)
+        {
+            var cb = ObjectTypeList.Instance.GetObjectFromUniqueID(u, false);
+            if (cb && cb != into && !cb.transform.IsChildOf(into.transform))
+            {
+                var hold = cb.transform.parent ? cb.transform.parent.GetComponentInParent<Farmer>() : null;
+                Destroy(cb);
+                if (hold) { ClearHeld(hold, cb); mustVerify.Add(hold.m_UniqueID); Scan.Force(hold.m_UniqueID); }
+                if (++StatTakenInto <= 20) Plugin.Log(cb.m_TypeIdentifier + " " + u + " went into " + into.m_TypeIdentifier + " " + into.m_UniqueID + " on the host: removed our copy" + (hold ? " from " + hold.m_TypeIdentifier + " " + hold.m_UniqueID + "'s hands" : ""));
+            }
+            FreeUid(u);
+        }
+
+        /// Give `b` the host's UID `want` (it was loaded with a temporary one because the UID was still taken here).
+        static void Rekey(BaseClass b, int want, BaseClass inside)
+        {
+            try
+            {
+                var other = ObjectTypeList.Instance.GetObjectFromUniqueID(want, false);
+                if (other && other != b)
+                {
+                    var hold = other.transform.parent ? other.transform.parent.GetComponentInParent<Farmer>() : null;
+                    Destroy(other);
+                    if (hold) { ClearHeld(hold, other); mustVerify.Add(hold.m_UniqueID); Scan.Force(hold.m_UniqueID); }
+                }
+                if (ObjectTypeList.Instance.GetObjectFromUniqueID(b.m_UniqueID, false) == b) ObjectTypeList.Instance.RemoveActionable(b);
+                FreeUid(want);
+                ObjectTypeList.Instance.ChangeActionable(b, want);
+                StatUidFixes++;
+                if (StatUidFixes <= 30) Plugin.Log("gave " + b.m_TypeIdentifier + " in " + inside.m_TypeIdentifier + " " + inside.m_UniqueID + " the host's UID " + want + (b.m_UniqueID == want ? "" : " (failed, has " + b.m_UniqueID + ")"));
+            }
+            catch (Exception e) { Plugin.Log("rekey " + want + ": " + e.Message); }
+        }
+
+        // Objects a plot listed under a UID that something new took (see P_ClientPlotNoDuplicate): removed after the
+        // batch if the new one kept the UID.
+        static readonly List<TileCoordObject> orphans = new List<TileCoordObject>();
+        public static void Orphan(TileCoordObject o) { if (o && !orphans.Contains(o)) orphans.Add(o); }
+        static void SweepOrphans()
+        {
+            if (orphans.Count == 0) return;
+            var l = new List<TileCoordObject>(orphans); orphans.Clear();
+            foreach (var o in l)
+            {
+                try
+                {
+                    if (!o || o.m_UniqueID <= 0) continue;
+                    var owner = ObjectTypeList.Instance.GetObjectFromUniqueID(o.m_UniqueID, false);
+                    if (owner == o || !owner) continue;   // still the one registered: the new copy is the odd one (a rebuild sorts that out)
+                    var holdF = o.transform.parent ? o.transform.parent.GetComponentInParent<Farmer>() : null;
+                    var cfo = o.transform.parent ? o.transform.parent.GetComponentInParent<ConverterFoundation>() : null;
+                    if (o is Holdable)
+                    {
+                        Destroy(o);
+                        if (holdF) { ClearHeld(holdF, o); mustVerify.Add(holdF.m_UniqueID); Scan.Force(holdF.m_UniqueID); }
+                    }
+                    else if (o is Building ob && cfo && cfo.m_NewBuilding != ob) o.StopUsing();   // a blueprint's replaced building-to-be
+                    else { Plugin.Log("left an extra copy of " + o.m_TypeIdentifier + " " + o.m_UniqueID + " (the digest removes it)"); continue; }
+                    if (++StatOrphans <= 30) Plugin.Log("removed our second copy of " + o.m_TypeIdentifier + " " + o.m_UniqueID + (holdF ? " (held by " + holdF.m_UniqueID + ")" : ""));
+                }
+                catch (Exception e) { Plugin.Log("orphan cleanup: " + e.Message); }
+            }
+        }
+
+        /// A new building-to-be for blueprint `cf` takes UID `uid`: whatever our copy still has under it (the finished
+        /// building from an earlier update, a leftover) is stale, as the host says it is this blueprint's.
+        public static void ClearForNewBuilding(ConverterFoundation cf, int uid)
+        {
+            try
+            {
+                var other = ObjectTypeList.Instance.GetObjectFromUniqueID(uid, false);
+                if (other && other != cf && other != cf.m_NewBuilding)
+                {
+                    Plugin.Log("blueprint " + cf.m_UniqueID + ": removed our older copy of its building-to-be " + other.m_TypeIdentifier + " " + uid);
+                    Destroy(other);
+                }
+                FreeUid(uid);
+            }
+            catch (Exception e) { Plugin.Log("clear for building-to-be " + uid + ": " + e.Message); }
+        }
+
+        /// Take this UID out of every plot's object lists. Returns how many entries went.
+        static int SweepPlots(int uid)
+        {
+            int n = 0;
+            var pm = PlotManager.Instance;
+            if (!pm || pm.m_Plots == null) return 0;
+            foreach (var p in pm.m_Plots)
+                if (p && p.m_Objects != null && p.m_Objects.TryGetValue(uid, out var po))
+                {
+                    p.m_Objects.Remove(uid); n++;
+                    if (p.m_ObjectDictionary != null && (object)po != null) foreach (var l in p.m_ObjectDictionary.Values) l.Remove(po);
+                    if ((object)po != null && po && po.m_Plot == p)
+                    {
+                        // its own later removal must not take the new one's entry; and the tile no longer lists it
+                        try { pm.m_TileObjects[po.m_TileCoord.GetIndex()].Remove(po); } catch { }
+                        po.m_Plot = null;
+                    }
+                }
+            return n;
         }
 
         static void CleanupUid(int uid)
@@ -1408,21 +1672,14 @@ namespace AutonautsCoop
                 FreeUid(k);
             }
             HostKnown.Add(uid);
-            // Players and bots create HUD indicators under HudManager's indicator root in PostCreate. Some screens
-            // (inventory, teaching) hide that root, so the indicator's Awake hasn't run and PostCreate throws.
-            // Briefly make the root active while creating.
-            var reactivate = new List<GameObject>();
-            var root = HudManager.Instance ? HudManager.Instance.m_IndicatorsRootTransform : null;
-            for (var t = root; t != null; t = t.parent) if (!t.gameObject.activeSelf) { t.gameObject.SetActive(true); reactivate.Add(t.gameObject); }
             BaseClass b = null;
-            try { b = ObjectTypeList.Instance.CreateObjectFromSaveName(o, Vector3.zero, Quaternion.identity); }
+            try { b = WithIndicatorsActive(() => ObjectTypeList.Instance.CreateObjectFromSaveName(o, Vector3.zero, Quaternion.identity)); }
             catch
             {
                 // Don't leave a half-built object holding the UID (every later create would fail with "same key").
                 CleanupUid(uid);
                 throw;
             }
-            finally { foreach (var g in reactivate) g.SetActive(false); }
             if (!b) return null;
             b.GetComponent<Savable>().Load(o);
             var bld = b.GetComponent<Building>();
@@ -1447,6 +1704,7 @@ namespace AutonautsCoop
         }
 
         static int frozenSkipped = -1, lastEditing = -1;
+        static float nextFxSweep;
         static float nextSweep;
         public static int StatSwept;
         // Some of the world settles a moment after the join load (storage stacks re-counting their levels); our record
@@ -1455,8 +1713,12 @@ namespace AutonautsCoop
         public static void ClientFrame()
         {
             if (!Coop.I.ClientLoaded) return;
+            // leaving the world: the managers go before our flag does (Savables() threw here)
+            if (CollectionManager.Instance == null || ObjectTypeList.Instance == null || TileManager.Instance == null || PlotManager.Instance == null) return;
             if (recheckAt > 0 && Time.realtimeSinceStartup > recheckAt) { recheckAt = 0; Scan.Full(); Plugin.Log("joiner: re-checked the world after loading"); }
+            if (Time.realtimeSinceStartup > nextFxSweep) { nextFxSweep = Time.realtimeSinceStartup + 2f; MachineFx.Sweep(); }
             LateCheck();
+            try { Teach.GuardEditor(); } catch (Exception e) { Plugin.Log("bot editor guard: " + e.Message); }
             int editing = Teach.EditingUid();
             if (editing != lastEditing)
             {
@@ -1475,35 +1737,93 @@ namespace AutonautsCoop
                 // savable objects locally. They carry local-range UIDs; the host's real ones arrive by sync.
                 nextSweep = Time.realtimeSinceStartup + 0.5f;
                 List<BaseClass> local = null;
-                foreach (var kv in Savables())
+                var sav = Savables();
+                if (sav != null) foreach (var kv in sav)
                 {
                     var b = kv.Key;
                     if (b && b.m_UniqueID >= LocalUidBase && b.GetComponent<Savable>().GetIsSavable()) (local ?? (local = new List<BaseClass>())).Add(b);
                 }
                 if (local != null) foreach (var b in local) { StatSwept++; Destroy(b); }
             }
-            float k = Mathf.Clamp01(Time.unscaledDeltaTime * 12f);
+            AskMyPlayer();
+            DigFx.Tick();
+            SeeThrough.Tick();
             var drop = new List<int>();
             foreach (var kv in targetPos)
             {
-                var b = ObjectTypeList.Instance.GetObjectFromUniqueID(kv.Key, false);
-                if (!b) { drop.Add(kv.Key); continue; }
-                var t = b.transform;
-                // play movement back a fixed moment behind the host, between the two samples around that time:
-                // steady motion even when packets arrive in bursts (internet / Steam relay)
-                if (!Smooth.Sample(kv.Key, out var bp, out float ry, out bool walking)) { bp = kv.Value; ry = targetRot.TryGetValue(kv.Key, out var r0) ? r0 : t.eulerAngles.y; walking = false; }
-                basePos[kv.Key] = bp;
-                if (SelectHold.Hold(b, bp)) continue;   // whistle screen open: bots stand still (Feel.cs)
-                t.position = walking ? bp + Vector3.up * Anim.Hop(b, Time.realtimeSinceStartup) : bp;
-                // its tile follows (bots' saved tile isn't re-sent on every step any more)
-                var tco = b as TileCoordObject;
-                if (tco) { var tc = new TileCoord(bp); if (tco.m_TileCoord != tc) tco.SetTilePosition(tc); }
-                // my own idle character faces my cursor (local); everyone else faces where the host says
-                var f = b as Farmer;
-                bool mineIdle = kv.Key == MyPlayerUID && f && f.m_State == Farmer.State.None;
-                if (!mineIdle) t.rotation = Quaternion.Slerp(t.rotation, Quaternion.Euler(0, ry, 0), Mathf.Clamp01(Time.unscaledDeltaTime * 20f));
+                // one object that fails must not stop everyone else's movement this frame (it used to throw out of the
+                // whole loop, and out of the rest of the joiner's frame work, every frame)
+                try
+                {
+                    var b = ObjectTypeList.Instance.GetObjectFromUniqueID(kv.Key, false);
+                    if (!b) { drop.Add(kv.Key); continue; }
+                    StopLocalWalk(b);
+                    var t = b.transform;
+                    // play movement back a fixed moment behind the host, between the two samples around that time:
+                    // steady motion even when packets arrive in bursts (internet / Steam relay)
+                    if (!Smooth.Sample(kv.Key, out var bp, out float ry, out bool walking)) { bp = kv.Value; ry = targetRot.TryGetValue(kv.Key, out var r0) ? r0 : t.eulerAngles.y; walking = false; }
+                    if (!Finite(bp)) continue;
+                    basePos[kv.Key] = bp;
+                    if (SelectHold.Hold(b, bp)) continue;   // whistle screen open: bots stand still (Feel.cs)
+                    t.position = walking ? bp + Vector3.up * Anim.Hop(b, Time.realtimeSinceStartup) : bp;
+                    // its tile follows (bots' saved tile isn't re-sent on every step any more). Never a tile outside the
+                    // map: the game then drops the object from its plot and every later tile change, update or removal
+                    // of it throws (PlotManager checks its old tile against an array it is outside of).
+                    var tco = b as TileCoordObject;
+                    if (tco) { var tc = new TileCoord(bp); if (tco.m_TileCoord != tc && InWorld(tc)) tco.SetTilePosition(tc); }
+                    // my own idle character faces my cursor (local); everyone else faces where the host says
+                    var f = b as Farmer;
+                    bool mineIdle = kv.Key == MyPlayerUID && f && f.m_State == Farmer.State.None && Look.CursorDriven;
+                    if (!mineIdle && !float.IsNaN(ry) && !float.IsInfinity(ry)) t.rotation = Quaternion.Slerp(t.rotation, Quaternion.Euler(0, ry, 0), Mathf.Clamp01(Time.unscaledDeltaTime * 20f));
+                }
+                catch (Exception e) { FrameError(kv.Key, e); }
             }
             foreach (var d in drop) { targetPos.Remove(d); targetRot.Remove(d); basePos.Remove(d); movingUntil.Remove(d); Smooth.Forget(d); }
+        }
+
+        /// The host moves this farmer (its "mv" positions). Our copy must not be walking a path of its own: the game's
+        /// walk state sets the position every frame from a walk timer that never runs here, and that won over ours.
+        static void StopLocalWalk(BaseClass b)
+        {
+            var f = b as Farmer;
+            if (!f || (f.m_State != Farmer.State.Moving && f.m_State != Farmer.State.RequestMove)) return;
+            try { f.SetState(Farmer.State.None); }
+            catch (Exception e) { f.m_State = Farmer.State.None; Plugin.Log("stop local walk of " + f.m_UniqueID + ": " + e.Message); }
+            // (0.13.2-0.13.5 also wiped the bot's program here, between host updates: the editor could open it empty
+            // and send that back to the host. Programs no longer run on the joiner at all: P_JoinerNoLocalProgram.)
+        }
+
+        static bool Finite(Vector3 v) => !(float.IsNaN(v.x) || float.IsNaN(v.y) || float.IsNaN(v.z) || float.IsInfinity(v.x) || float.IsInfinity(v.y) || float.IsInfinity(v.z));
+
+        public static bool InWorld(TileCoord t)
+        {
+            var tm = TileManager.Instance;
+            return tm != null && t.x >= 0 && t.y >= 0 && t.x < tm.m_TilesWide && t.y < tm.m_TilesHigh;
+        }
+
+        static int frameErrors;
+        static void FrameError(int uid, Exception e)
+        {
+            frameErrors++;
+            // the same error every frame wrote 7 MB of log in five minutes, and the file writes slowed the game down too
+            if (frameErrors <= 10 || frameErrors % 1000 == 0)
+                Plugin.Log("move " + uid + " failed (" + frameErrors + " so far): " + (frameErrors <= 3 ? e.ToString() : e.GetType().Name + " " + e.Message));
+        }
+
+        /// The joiner learns which character is theirs from one message right after the snapshot. If it never came
+        /// (seen once: no "my player uid" line, the joiner's clicks went nowhere), ask the host again.
+        static float myPlayerAskAt;
+        static int myPlayerAsks;
+        static void AskMyPlayer()
+        {
+            if (MyPlayerUID >= 0) { myPlayerAskAt = 0; myPlayerAsks = 0; return; }
+            float now = Time.realtimeSinceStartup;
+            if (myPlayerAskAt == 0) { myPlayerAskAt = now + 3f; return; }
+            if (now < myPlayerAskAt || myPlayerAsks >= 5) return;   // (a host that keeps failing must not keep making characters)
+            myPlayerAskAt = now + 3f; myPlayerAsks++;
+            Plugin.Log("joiner: no player character yet; asking the host (" + myPlayerAsks + "/5)");
+            var r = new JSONObject(); r["a"] = "whoami";
+            Coop.I.Client.Host.Send(Msg.Input, r.ToString());
         }
 
         public static void ClientSendGo(TileCoord dest, Actionable target, AFO.AT type)
@@ -1548,15 +1868,37 @@ namespace AutonautsCoop
         }
     }
 
+    // Joiner: the game asks my player every frame what a click under the cursor would do (AutoAction). Two states our
+    // mirror can be in made that throw every frame (the game's red error box, and clicks did nothing): Engaged with no
+    // object (seen after building something), and a cursor tile with no plot.
+    [HarmonyPatch(typeof(FarmerPlayer), nameof(FarmerPlayer.AutoAction))]
+    static class P_JoinerAutoActionSafe
+    {
+        static bool Prefix(FarmerPlayer __instance, ActionInfo Info, ref ActionType __result)
+        {
+            if (Coop.Role != Role.Client) return true;
+            if (__instance.m_State == Farmer.State.Engaged && !__instance.m_EngagedObject)
+            {
+                Sync.EndLocalEngaged(__instance);
+                __instance.m_EngagedObject = null;
+            }
+            if (Info != null && PlotManager.Instance && !PlotManager.Instance.GetPlotAtTile(Info.m_Position)) { __result = ActionType.Total; return false; }
+            return true;
+        }
+    }
+
     // Each machine sees its own FarmerPlayer as player 0 (input, UI and teaching use index 0).
     [HarmonyPatch(typeof(CollectionManager), nameof(CollectionManager.GetPlayers))]
     static class P_PlayerOrder
     {
+        /// Host: while set (a player's UID), that player is player 0 instead (game code that means "the player" for
+        /// something a joiner started, such as a bot following its teacher).
+        public static int First = -1;
         static void Postfix(List<BaseClass> __result)
         {
             if (Coop.Role == Role.Off) Persist.Ensure();
             if (Coop.Role == Role.Client && __result != null && (__result.Count == 0 || !__result[0])) Sync.FixPlayers();   // a rebuilt player's old entry
-            int mine = Coop.Role == Role.Client ? Sync.MyPlayerUID : Coop.Role == Role.Host ? Sync.HostPlayerUID : Persist.HostUid;
+            int mine = First >= 0 && Coop.Role == Role.Host ? First : Coop.Role == Role.Client ? Sync.MyPlayerUID : Coop.Role == Role.Host ? Sync.HostPlayerUID : Persist.HostUid;
             if (mine < 0 || __result == null || __result.Count < 2) return;
             if (__result[0] && __result[0].m_UniqueID == mine) return;
             int i = __result.FindIndex(b => b && b.m_UniqueID == mine);
@@ -1834,8 +2176,66 @@ namespace AutonautsCoop
     {
         static bool Prefix(ConverterFoundation __instance, ObjectType NewBuildingType, int UID)
         {
-            var cf = Sync.InPlaceFoundation;
-            return !(cf == __instance && cf.m_NewBuilding && cf.m_NewBuilding.m_UniqueID == UID && cf.m_NewBuilding.m_TypeIdentifier == NewBuildingType);
+            if (Coop.Role != Role.Client) return true;
+            var nb = __instance.m_NewBuilding;
+            bool loading = Sync.InPlaceFoundation == __instance || P_ClientFoundationLoading.Current == __instance;
+            if (loading && nb && nb.m_UniqueID == UID && nb.m_TypeIdentifier == NewBuildingType)
+            {
+                // the game's Load registers it under NewID right after this: it must not be registered already
+                if (ObjectTypeList.Instance.GetObjectFromUniqueID(UID, false) == nb) ObjectTypeList.Instance.RemoveActionable(nb);
+                return false;
+            }
+            // a new building-to-be with the host's UID: our copy may still have another object under it (the
+            // finished building from an earlier update): the second one made "Plot x,y already contains object ..."
+            if (loading && UID > 0) Sync.ClearForNewBuilding(__instance, UID);
+            return true;
         }
+    }
+
+    // Joiner: which blueprint is loading (its SetNewBuilding runs inside the game's Load).
+    [HarmonyLib.HarmonyPatch(typeof(ConverterFoundation), nameof(ConverterFoundation.Load))]
+    static class P_ClientFoundationLoading
+    {
+        public static ConverterFoundation Current;
+        static void Prefix(ConverterFoundation __instance, out ConverterFoundation __state) { __state = Current; if (Coop.Role == Role.Client) Current = __instance; }
+        static void Finalizer(ConverterFoundation __state) { Current = __state; }
+    }
+
+    // Joiner: a plot that already lists an object under the UID of one being placed (the game showed its red error box,
+    // "Plot x,y already contains object ...", and the add then threw, leaving the object half loaded). The UID is the
+    // host's and the new object has it: the old entry goes, and the old object (if it is still around) is removed
+    // after the batch.
+    [HarmonyLib.HarmonyPatch(typeof(Plot), nameof(Plot.AddObject))]
+    static class P_ClientPlotNoDuplicate
+    {
+        static void Prefix(Plot __instance, TileCoordObject NewObject)
+        {
+            if (Coop.Role != Role.Client || (object)NewObject == null || __instance.m_Objects == null) return;
+            if (!__instance.m_Objects.TryGetValue(NewObject.m_UniqueID, out var old)) return;
+            __instance.m_Objects.Remove(NewObject.m_UniqueID);
+            if ((object)old != null && __instance.m_ObjectDictionary != null && __instance.m_ObjectDictionary.TryGetValue(old.m_TypeIdentifier, out var l)) l.Remove(old);
+            bool other = (object)old != null && (object)old != (object)NewObject && old;
+            if (other && old.m_Plot == __instance)
+            {
+                try { PlotManager.Instance.m_TileObjects[old.m_TileCoord.GetIndex()].Remove(old); } catch { }
+                old.m_Plot = null;
+                Sync.Orphan(old);
+            }
+            if (++Sync.StatPlotDupes <= 20)
+                Plugin.Log("plot " + __instance.m_PlotX + "," + __instance.m_PlotY + " already listed UID " + NewObject.m_UniqueID + " ("
+                    + ((object)old == (object)NewObject ? "the same object" : other ? "another " + old.m_TypeIdentifier : "a removed object") + ") for " + NewObject.m_TypeIdentifier + ": replaced the entry");
+        }
+    }
+}
+
+namespace AutonautsCoop
+{
+    // Joiner: a machine's Load ends with SetState(the host's state). From that same state the game first runs "stopped
+    // working" (EndConverting: quests, mods' callbacks, ingredients dropped) and then "started working" (new effects,
+    // sound). While host data is applied, going to the state it is already in does nothing (see Sync.QuietIdleFor).
+    [HarmonyLib.HarmonyPatch(typeof(Converter), "SetState")]
+    static class P_ClientSameState
+    {
+        static bool Prefix(Converter __instance, Converter.State NewState) => !(Coop.Role == Role.Client && Sync.Applying && __instance.m_State == NewState);
     }
 }

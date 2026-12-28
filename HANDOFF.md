@@ -1,9 +1,126 @@
 # HANDOFF: how to continue this project (for the next Claude session)
 
-Version 0.12.38 - 2026-10-26 - Created with Claude
+Version 0.14.0 - 2026-12-27 - Created with Claude
 
-Read this first. The owner (GitHub: Shocklinks) is not familiar with GitHub: do the Git and GitHub work yourself,
-explain results in short, plain sentences, and ask before anything public (releases, hub PR changes).
+Read this first. This repository, **Thanatozz/autonauts-coop-continued**, continues **Shocklinks/autonauts-coop**
+(no upstream change since 0.13.0-Beta, 2026-10-26). Do the Git and GitHub work yourself, explain results in short,
+plain sentences in the owner's language, and ask before anything public (releases, hub PR changes).
+
+## Pitfall found in 0.13.1: the PC's language
+
+The game's SimpleJSON writes and reads numbers in the PC's number format (`StringBuilder.Append(double)`,
+`double.TryParse(token)`). On a PC set to Spanish, 661.5 goes out as `661,5`: two numbers inside an array. The game's
+saves only hold whole numbers, so only co-op messages broke (movement, turns, game speed, look direction, RTT timer):
+characters landed off the map and the joiner threw every frame. `Culture.cs` patches SimpleJSON to the invariant
+format. The test sandbox (Linux/Wine) and the kit never caught it: run a test with the Windows number format set to
+Spanish too. A standalone check is easy: load Assembly-CSharp-firstpass + 0Harmony in a small exe, set
+`CurrentCulture` to es-AR, apply the six `P_Json*` patch classes and compare `JSONArray` output and parsing.
+
+On Windows without bash, build with the .NET SDK's `Roslyn/bincore/csc.dll` and the same references `build.sh` uses
+(`dotnet csc.dll -nostdlib -noconfig -target:library -langversion:9 ...`); `tools/PatchCheck.cs` runs on .NET Framework.
+
+**Source vs release (found in 0.13.2):** the GitHub tag v0.13.0-Beta did not match the released 0.13.0 DLL. Built
+from the tag and decompiled, the two differed in the UI only (NativeUI.AddTextButton, P_PausedCoopButtons,
+P_MainMenuCoopButton, Notify heading, Menu tick calling Place()); those are restored in 0.13.2. Before releasing,
+check that the committed source builds the DLL you ship (decompile both with ilspycmd -p and diff).
+
+**The joiner's frozen clock (0.13.3):** TimeManager.m_NormalDelta is 0 on the joiner, and ~190 game classes use it.
+Pure effects get real time through P_JoinerEffectClock (JoinerVisuals.cs; add classes there, never anything that
+changes saved state or creates objects). TimeManager.UpdateParticles set particle speed 0 (P_JoinerParticlesRun).
+Anything with a walk/move state (TileMover.UpdateMovement) sets its own transform every frame: host-moved farmers must
+stay in State.None on the joiner (Sync.StopLocalWalk). Sleeping objects are drawn from PlotObjectMerger meshes: wake an
+object after changing its look (Sync.WakeToShow). Host-side reactions that are visual only go through the "fx" channel (tree hits; dig strokes, played by DigFx
+outside the apply). Machines: P_JoinerMachinesAnimate swaps in a visual m_StateTimer only inside UpdateConverting.
+**Bots on the joiner (0.13.6, BotFixes.cs, Teach.cs):** WorkerInterpreter.UpdateScript never runs on the joiner
+(P_JoinerNoLocalProgram); its bots keep the host's program and run state, so never wipe a joiner bot's program outside
+the in-place Load (Sync.ResetRuntime is only for right before Load). Joiner bot controls send intent, not toggles
+(bot_pause "p"); the host ignores "play" for a bot already running the same program and stops the old run before a new
+one (StopAllScripts releases reserved items/machines). Game Save methods with side effects: AnimalBee.Save unbags its
+flower (P_BeeKeepFlower, Sync.ModSaving), AnimalSilkmoth.Save sets m_TileCoord; everything else checked had none.
+**Single-player assumptions (0.13.6, BotFixes.cs):** game rules that read "the" player's screen
+(GameStateManager.GetActualState, GetCurrentState().GetComponent<GameStateTeachWorker2>(), m_BaseState) run on the host
+for everyone. P_TeachScreenIsThePlayers (transpiler over Converter/WorkerAssembler/ConverterFoundation/Storage action
+checks) and P_RemotePlayerEngage give bots and joiners the normal view. Unstick releases Actionable.m_Engager and
+Storage.m_Reserved holds nobody acts on (3 checks, 2 s apart). BotStatus sends WorkerStatusIndicator flags as fx "ind".
+Plugin.Awake patches class by class (a failed patch is logged, the rest still apply).
+Game code that picks random looks on every layout (Converter.UpdateIngredients, Plot.AddObject) re-rolls at every host
+update on the joiner: P_JoinerSteadyAngles seeds UnityEngine.Random from the UID for that call and restores the state.
+Work-stroke visuals go as fx too: "chops" (MyTree.UpdateChops percent), "p:<particles>" (Farmer.CreateParticles and
+log chips; joiner plays only names in Fx.StrokeParticles; host sends at most 12 a frame).
+**UIDs and plots on the joiner (0.13.9, Sync.cs):** Plot.RemoveObject removes by the object's *current* UID, so an
+object whose UID changed (or that went back to the game's pool) while on a plot leaves a stale entry; the next add of
+that UID is the game's red "Plot x,y already contains object" box plus a throw half way through a Load.
+P_ClientPlotNoDuplicate replaces such entries (the old object is removed after the batch if the new one kept the UID:
+Sync.SweepOrphans); FreeUid sweeps plots even when nothing is registered. BuildingInPlace takes items the host put into a
+building out of wherever our copy still has them (TakeInto) and re-keys any that still loaded with a temporary UID
+(Rekey). A farmer's reload removes the items under it (HeldObjects), never "whatever owns that UID". A blueprint's Load
+is marked (P_ClientFoundationLoading) so its building-to-be is kept, or anything else under its UID is cleared first.
+**Nothing acts on the joiner (0.13.11, JoinerVisuals.cs):** Actionable.StartAction/UseAction/EndAction/AbortAction
+are skipped on the joiner (a reloaded farmer re-ran an action's start: local adds, and m_DoingAction stuck, which made
+GetActionFromObjectSafe refuse the joiner's clicks on that object). MachineFx notes particles made inside any
+Converter.StartConverting on the joiner and removes them in Sync.QuietIdle / Sync.Destroy (EndConverting is not run
+there: quests, badges, dropped ingredients). Scooters: the game shows m_Scooter only while walking its own path
+(StartGoTo); the joiner draws its own copy while Sync.IsMovingOnClient.
+**Particles and working machines (0.13.15):** ParticlesManager.Update counts the "destroy when empty" wait with
+m_NormalDelta (0 on the joiner): it is on the effect clock now (a joiner slowed to 5 fps in an hour). Machines: in-place
+loads only put a converter to idle (Sync.QuietIdleFor) when the host's "State" differs from ours, and P_ClientSameState
+makes Converter.SetState(same state) a no-op while applying (from Converting to Converting it ran EndConverting and
+StartConverting again: new effects at every update).
+**Bot editor and linked programs (0.13.16):** Teach.EditingUid looks for the TeachWorker/SelectWorker state anywhere
+in the stack (GameStateManager.GetState), not only on top: with EditArea pushed the bot was remade, and the editor's
+m_CurrentTarget pointed at the deleted bot (TeachWorkerScriptEdit ignores every button and OnClickBack then).
+Teach.GuardEditor (Sync.ClientFrame) re-points the editor, GameStateTeachWorker2 and the teaching target at the new
+copy with the same UID, or closes the teach screen after 1 s if the bot is gone. WorkerInterpreter.Load on a joiner
+keeps the host's HighInstructionsArray for linked bots (P_JoinerKeepHostProgram skips CopyLinkedScript's copy while
+loading): Storage.AddBuilding re-points bots' programs at a stack, not WorkerScriptManager's scripts, so on the host
+the two differ and the library's copy never matched.
+**Milestones (0.14.0, Quests.cs):** QuestManager.AddEvent never runs on the joiner (P_JoinerQuestEvents). Events its
+own screens make (Quests.FromScreens: teaching, search areas, bot/sign/group tabs, autopedia, build mode, camera) go
+to the host batched ("qev", ExtraData sent as kind + int) and the host calls AddEvent with them; nothing else is
+forwarded, because the host already counts everything that happens in the world (adding to that list double-counts).
+The host sends the quests whose flags or event progress changed as Info "quests" (Quest.Save nodes, "c":1 when in
+m_CompletedQuests), every 0.5 s, and every started/progressed quest to a peer once after its snapshot (not while
+Peer.Hold). The joiner Quest.Loads them (keeping its own Seen/Pinned) and runs the private QuestCompleted(q, true) for
+quests the host finished: ceremony, unlocks, follow-up quests. GetUnlockedObjects lists only objects still locked, so
+the quest's unlocks are locked again just before (WorldState's "Locked" may have opened them first). WorldState no
+longer sends the "Quest" section (QuestManager.Load reset everything and showed no ceremony). CeremonyManager.Update
+and the ceremonies' Update methods run on real time on the joiner (P_JoinerCeremonyClock): m_CeremonyDelay counted
+down with m_NormalDelta, so a joiner's queue never started a ceremony.
+**Facing and stacks (0.13.12):** a farmer's state isn't saved, so the joiner's copy of its own character always looked
+idle and faced the cursor; Look.CursorDriven allows it only when not moving and the host's yaw is one we asked for
+(Look.HostTurning). The host's "mv" also goes out for a farmer turning in place (sentYaw). BuildingInPlace puts each
+reloaded level back at its stack height (TileCoordObject.Load sets ground height). P_JoinerScriptNotYet: a bot linked
+to a library program the joiner's library doesn't have yet loads without the error box.
+**Screens and "the player" (0.13.9):** sync reloads a player engaged with a sign/machine, and the game's PostLoad
+(Farmer.UpdateUniqueIDs) engages it again, which opens that object's screen for a FarmerPlayer engager: Menus.FromSync
+skips screen opens during apply unless the host sent them (ClientOpen). Game code that means "the player" through
+GetPlayers()[0] runs on the host for joiners too: P_PlayerOrder.First puts another player first for a call
+(P_LearnFollowTeacher: a learning bot follows its own teacher). Bot editor "drop all"/"call" go to the host
+(bot_drop/bot_call); a sign edited in the area editor is sent on its Apply (P_SignApply; name and area only), also when
+the area belongs to a bot instruction linked to the sign (0.13.13: AreaIndicator.FinaliseCoords sets the sign's area).
+GameStateEditArea.MakeHeldSignsSelectable walks CollectionManager's "Sign" list: dead entries (removed without StopUsing)
+threw in OnDestroy and left the HUD buttons off; P_EditAreaSignsSafe skips/drops them, P_EditAreaCloseSafe restores the HUD.
+**Hair colours (0.13.5, Hair.cs):** the game packs model textures into one atlas material (ModelManager.AdjustModel),
+so a model part cannot be recoloured through its own material. FarmerPlayer's "Player" mesh keeps its 5 submeshes (the
+transparent Face stops the merge); submesh 0 (252 indices) is the hair. In the real game (0.13.7 logs) the four solid
+submeshes are merged into one (1476 indices, hair first) plus the face: Hair.Split makes a 3-submesh copy, checked by
+vertex height. Joiners' characters get a copy of the atlas
+material with a flat colour texture in that slot only; the copy copies "_Saturation" from the game's material each
+frame (build-mode grey). **Looks (0.13.10):** the overalls are the next 210 merged indices (model file: "Dungarees",
+submesh 1); Hair.Split checks their bounds and that no other triangle shares their vertices, reads their piece of the
+atlas through a RenderTexture (the atlas isn't readable), recolours the blue cloth (brightness kept) into a small texture
+and points those vertices' UVs at it in our copy of the mesh (4 submeshes: hair, overalls, rest, face). Looks 0-8 (0 =
+the game's). **0.13.12:** hair and overalls are chosen apart (packed hair*16+overalls; no two players share a pair).
+Host sends {"outfits":[[uid,hair,overalls],...]} (host's character included) on Msg.Info when it changes; joiners ask
+with Msg.Input {"a":"outfit","part":"hair"|"overalls"|"both","i":n} (-1 = next free). Never name a message "look":
+Feel.cs's {"a":"look","y":yaw} (where a joiner's character faces) is sent 5x a second. Config Player.Hair /
+Player.Overalls remember the choice on each PC. Hair.Region reads the overalls' atlas piece at its height and at the
+mirrored height (D3D render textures are stored upside down); the mirrored read's rows are already in texture order.
+Trees: MyTree.Update runs on real time on the joiner only while Growing/GrowingFruit (P_JoinerTreeGrows), the timer
+capped at 98% of the end so the joiner never finishes a tree itself. The joiner keeps
+the list while the world loads (clearing it when managers were missing lost it for the session).
+Testing patches outside the game (.NET Framework + HarmonyX) fails with "ECall methods must be packaged into a system
+module" for any target that calls Unity internals; old working patches fail the same way there, so it proves nothing.
 
 ## The project
 
@@ -17,22 +134,24 @@ explain results in short, plain sentences, and ask before anything public (relea
 
 ## How updates reach GitHub (owner's setup)
 
-- The owner uses **GitHub Desktop** with both repos cloned on their PC in `D:\Documents\GitHub\autonauts-coop` and
-  `D:\Documents\GitHub\coop-anything`. Sessions are linked to the PC, not to GitHub (they can't have both).
-- Ask for access to `D:\Documents\GitHub` and write changed files into those clones.
-- Then tell the owner the commit message to type. In GitHub Desktop they click **Commit to main** and **Push origin**.
-  For the hub, they switch to branch `game/autonauts` first, after **Fetch origin** and a sync with upstream.
-- Releases: the owner creates them on github.com and attaches the zip `tools/package.sh` built.
-- Don't overwrite files the owner changed: compare with the clone first.
+- The owner (GitHub: Thanatozz) uses **GitHub Desktop**; the repository is cloned in their
+  `Documents\GitHub\autonauts-coop-continued`. Write changed files into that clone (compare first: don't overwrite
+  files the owner changed), commit, and let the owner push with **Push origin** if the session can't.
+- Commit as `MJM_Dev <65843088+Thanatozz@users.noreply.github.com>` (the owner's own GitHub no-reply identity). Never
+  use a real name or a private email.
+- The remote `upstream` is Shocklinks/autonauts-coop; nothing is sent there.
+- Releases: ask first; they are made on github.com with the zip `tools/package.sh` built.
+- (Upstream's own owner used GitHub Desktop with clones in `D:\Documents\GitHub`; that setup is theirs.)
 
 ## Repos
 
 | Repo | Role |
 |---|---|
-| `Shocklinks/autonauts-coop` | This repo: code, tests, releases. MIT. Code only, never game files. |
-| `Shocklinks/coop-anything` | Owner's fork of the community hub `cranebeaker/coop-anything` |
+| `Thanatozz/autonauts-coop-continued` | This repo: code, tests, releases from 0.14.0 on. MIT. Code only, never game files. |
+| `Shocklinks/autonauts-coop` | Upstream: the original mod, up to 0.13.0-Beta. |
+| `Shocklinks/coop-anything` | Upstream owner's fork of the community hub `cranebeaker/coop-anything` |
 
-The hub entry and write-up are in PR **cranebeaker/coop-anything#112** (branch `game/autonauts`):
+The hub entry (the upstream owner's) and write-up are in PR **cranebeaker/coop-anything#112** (branch `game/autonauts`):
 `data/directory.yaml`, regenerated `DIRECTORY.md`, `games/autonauts/README.md`, and `games/autonauts/NOTES.md`.
 NOTES.md is the detailed per-version list of engine pitfalls: **read it before changing sync code.**
 
@@ -42,7 +161,8 @@ Hub rules (its AGENTS.md):
 - Run `python tools/build_directory.py` after editing `data/directory.yaml`.
 - Sync the fork with upstream before changing the branch, or a stale `directory.yaml` deletes other people's entries.
 
-Commit as `Shocklinks <Shocklinks@users.noreply.github.com>`. Never use a real name or email.
+Commits in the upstream repo and the hub were made as `Shocklinks <Shocklinks@users.noreply.github.com>`; this
+repository's commits use the identity in "How updates reach GitHub" above.
 
 ## Source map (`src/`)
 
@@ -114,10 +234,12 @@ Sandbox limits:
 
 ## Releasing a new version
 
-1. Bump `Version` in `src/Plugin.cs` and its header comment.
+1. Bump `Version` (and `Stage` if it changes) in `src/Plugin.cs` and its header comment.
 2. Update `README.md`: the status line, the test counts, and the "what works" / "known issues" lists. Update `dist/README-COOP.txt` (the player readme) if features changed.
 3. Build, then run TCP + UDP (and the big test if sync or performance code changed) until clean.
-4. Commit and push to `main`. Tag `vX.Y.Z-Beta` from 0.13.0 on (alpha tags were `vX.Y.Z-Alpha`).
+4. Commit and push to `main`. Tag `vX.Y.Z-Beta` while in beta (`Plugin.Stage`; plain `vX.Y.Z` once stable).
+   MINOR for anything new, PATCH for fixes only, MAJOR 0 while in beta (README "Versions"). `Plugin.Version` stays
+   numbers only (BepInPlugin parses it; the join check compares it); players see `Plugin.Shown` ("0.14.0 Beta").
 5. Create a GitHub release for that tag with the zip from `tools/package.sh` attached; players download it from there.
 6. Hub: no change needed for normal releases (the entry links to this repo). Update PR #112, or open a new hub PR
    after it merges, only for milestones: a status change, a real Steam test result, or a major feature or known issue.

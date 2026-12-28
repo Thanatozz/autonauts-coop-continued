@@ -13,7 +13,9 @@ namespace AutonautsCoop
     public static class WorldState
     {
         // Sections of the save that live outside objects. Each is sent when its JSON changes.
-        static readonly string[] Sections = { "Quest", "Locked", "Resources", "DayNight", "Scripts", "WorkerGroups", "OffworldMissions", "Wardrobe", "Planning", "Time" };
+        // (Quests are not one of them since 0.14.0: Quests.cs sends only the quests that changed, and the joiner
+        // completes them the game's way, ceremony included. Reloading the whole quest list showed no ceremony.)
+        static readonly string[] Sections = { "Locked", "Resources", "DayNight", "Scripts", "WorkerGroups", "OffworldMissions", "Wardrobe", "Planning", "Time" };
         static readonly Dictionary<string, int> sent = new Dictionary<string, int>();
         static float next;
         public static float Every = 1f;
@@ -218,7 +220,7 @@ namespace AutonautsCoop
             Plugin.Log("lost host: " + why);
             // Closed before the world arrived: an older host (protocol 1) drops newer joiners without a word.
             if (!verbatim && Coop.PendingWorld == null && !Coop.I.ClientLoaded)
-                why = "The host closed the connection before sending the world. It may run a different AutonautsCoop version (you have " + Plugin.Version + ").";
+                why = "The host closed the connection before sending the world. It may run a different AutonautsCoop version (you have " + Plugin.Shown + ").";
             else if (!verbatim) why = LostMsg;
             LastDisconnect = why;
             LastDisconnectAt = Time.realtimeSinceStartup;

@@ -43,6 +43,8 @@ namespace AutonautsCoop
             try
             {
                 Notify.Tick(); JoinPanel.Tick(); EndedBox.Tick();
+                P_MainMenuCoopButton.Place();   // Continue shows or hides as the main menu comes back
+                LockLabels.Tick();
                 // the host's pause, for joiners: a notice that stays while it lasts
                 Notify.Set("paused", Coop.Role == Role.Client && Coop.I.ClientLoaded && Speed.HostPaused ? "The host paused the game" : null);
             }
@@ -67,7 +69,7 @@ namespace AutonautsCoop
                 && Time.realtimeSinceStartup - Session.LastDisconnectAt > 5f && !(TestBot.Active && !NativeUITest.On))
                 GUI.Window(0x0C01, new Rect(Screen.width / 2 - 260, Screen.height / 2 - 70, 520, 140), DrawEnded, "Co-op");
             if (!show) return;
-            rect = GUI.Window(0x0C00, rect, Draw, "Autonauts Co-op " + Plugin.Version);
+            rect = GUI.Window(0x0C00, rect, Draw, "Autonauts Co-op " + Plugin.Shown);
         }
 
         void DrawEnded(int id)
