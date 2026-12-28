@@ -541,8 +541,8 @@ No NuGet needed. Compiles with Roslyn from the .NET 8 SDK against the game's own
 
 ## Package
 
-`tools/package.sh "<extracted BepInEx dir>" out/AutonautsCoop.dll <version> AutonautsCoop-<version>.zip` builds the
-player download (BepInEx + plugin + README-COOP.txt, extracts into the game folder).
+`tools/package.sh "<extracted BepInEx dir>" out/AutonautsCoop.dll "0.14.0 Beta" AutonautsCoop-0.14.0-Beta.zip` builds
+the player download (BepInEx + plugin + its license + README-COOP.txt, extracts into the game folder).
 
 ## Test
 
@@ -566,4 +566,6 @@ See `src/Sync.cs` header and the write-up in [coop-anything](https://github.com/
 ## License
 
 MIT. Original mod by [Shocklinks](https://github.com/Shocklinks/autonauts-coop); continued in this repository.
-Created with Claude.
+Both copyright lines are in [LICENSE](LICENSE); the player zip carries it as `BepInEx\plugins\AutonautsCoop-LICENSE.txt`.
+The zip also bundles [BepInEx](https://github.com/BepInEx/BepInEx) 5.4.23.5 (LGPL-2.1) with HarmonyX, MonoMod and
+Mono.Cecil (MIT), the official files unmodified. Created with Claude.

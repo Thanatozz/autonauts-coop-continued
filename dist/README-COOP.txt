@@ -1,4 +1,4 @@
-Autonauts Co-op @VERSION@ (beta) - @DATE@ - Created with Claude
+Autonauts Co-op @VERSION@ - @DATE@ - Created with Claude
 Mod loader: BepInEx 5.4.23.5 (included). Game: Autonauts (Steam).
 
 INSTALL (every player, same version)
@@ -48,3 +48,9 @@ STATUS
 Bug reports: F8 > Save bug report, then send the zip from BepInEx\bugreports (a joiner's zip includes the host's log).
 When something goes wrong, press F7 right away: it marks the moment in both players' diagnostics logs
 (BepInEx\coop_diag.log, included in the bug report zip).
+
+LICENSES
+- AutonautsCoop: MIT, see BepInEx\plugins\AutonautsCoop-LICENSE.txt. Original mod by Shocklinks,
+  continued at https://github.com/Thanatozz/autonauts-coop-continued
+- BepInEx 5.4.23.5 (LGPL-2.1) with HarmonyX, MonoMod and Mono.Cecil (MIT): the official files, unmodified.
+  Source and licenses: https://github.com/BepInEx/BepInEx

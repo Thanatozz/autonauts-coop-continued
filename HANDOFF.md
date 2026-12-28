@@ -216,7 +216,7 @@ COOP_TRANSPORT=udp ./test/run.sh "<game copy>" "<BepInEx>" <work> 2400  # Steam 
 COOP_BIG=1 ./test/run.sh "<game copy>" "<BepInEx>" <work> 1800      # big-base stress test (small map)
 COOP_MULTI=1 ./test/run.sh "<game copy>" "<BepInEx>" <work> 1500    # 3 players: host + game joiner + test/protobot.py
 COOP_LAG=150 COOP_JITTER=50 COOP_NOSTEAM=1 COOP_BIND=127.0.0.1 COOP_DATA_BASE=<work> ./test/run.sh ... 3000   # lag + kit switches
-./tools/package.sh "<BepInEx>" out/AutonautsCoop.dll 0.12.1 AutonautsCoop-0.12.1.zip   # player download
+./tools/package.sh "<BepInEx>" out/AutonautsCoop.dll "0.14.0 Beta" AutonautsCoop-0.14.0-Beta.zip   # player download
 ```
 
 Running the tests:
