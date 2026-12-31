@@ -56,6 +56,72 @@ namespace AutonautsCoop
         }
     }
 
+    // More of the game that only animates, on the same clock (0.14.1, from a pass over every use of the game clock). On
+    // the joiner these stood still: windmill and water wheel blades, belts, pulleys, flywheels and rods; storage lids
+    // (stayed open) and their bounce; the bot server's tapes and screen; a research station's sample; the spaceport's
+    // lights and the rocket's flame; folk, animal and player status icons; clouds, waves and the sun (it moved only
+    // when the host's time of day came in, once a second); wheels; fire and torch flicker; a silkmoth's wings; the
+    // flashing of areas, track signs and wall icons; the transcend glow. And short-lived things that remove themselves
+    // when their time is up never went away: the hearts of a folk moving into a house (the joiner's own game makes one
+    // at every such move), musical notes, emoticons, the shovel's dirt shadow, the whistle marker, swooshes.
+    // Not here, as they change the world: growth, machines' work, water filling, rain (it must come from the host).
+    [HarmonyPatch]
+    static class P_JoinerLooksClock
+    {
+        static readonly string[] Targets =
+        {
+            "Windmill.UpdateBlades", "GiantWaterWheel.UpdateBlades", "LinkedSystemMechanical.UpdatePulleyRotation",
+            "LinkedSystemMechanical.UpdateBeltMaterial", "LinkedSystemConverter.UpdatePulley", "LinkedSystemEngine.UpdatePulley",
+            "StationaryEngine.UpdateFlyWheel", "MechanicalRod.Update",
+            "Storage.UpdateLid", "Storage.UpdateWobble", "Storage.UpdateFull", "StorageFertiliser.UpdateLid2",
+            "BotServer.UpdateScreen", "BotServer.UpdateTapes", "ResearchStationAnimControl.UpdateSampleAnim",
+            "SpacePort.UpdateLights", "SpacePortRocket.UpdateFlame", "TranscendBuilding.UpdateGlow",
+            "FolkStatusIndicator.UpdateIndicator", "AnimalStatusIndicator.Update", "FarmerPlayerStatusIndicator.Update",
+            "FarmerPlayerTarget.Update", "FarmerPlayer.UpdateSweat",
+            "LoveHeart.Update", "MusicalNote.Update", "Emoticon.Update", "DigShadow.Update", "WhistleIndicator.Update",
+            "Swoosh.Update", "Swoosher.Update", "WorkerLookAt.UpdateShape",
+            "Converter.UpdateSquashIngredients", "Converter.SpinIngredients", "BasicMetalWorkbench.UpdateBellows",
+            "LightFire.Update", "ToolTorchCrude.Update",
+            "PlotManager.UpdateClouds", "TileMapAnimationManager.UpdateWaves", "DayNightManager.Update",
+            "Cart.UpdateWheels", "Minecart.UpdateWheels", "Train.UpdateWheels", "AnimalSilkmoth.UpdateFlapAnim",
+            "Arc.Update", "AreaIndicator.UpdateOutline", "TrackIndicator.Update", "TrainTrackStop.UpdateSign",
+            "WallFloorIcon.UpdateFlashing", "WallFloorIcon.UpdateSpriteCycle",
+        };
+
+        static IEnumerable<MethodBase> TargetMethods()
+        {
+            var asm = typeof(TimeManager).Assembly;
+            foreach (var s in Targets)
+            {
+                int dot = s.IndexOf('.');
+                MethodBase m = null;
+                try
+                {
+                    var t = asm.GetType(s.Substring(0, dot));
+                    if (t != null) m = AccessTools.DeclaredMethod(t, s.Substring(dot + 1));
+                }
+                catch (Exception e) { Plugin.Log("joiner looks clock: " + s + ": " + e.Message); }
+                if (m != null && !m.IsAbstract) yield return m;
+                else Plugin.Log("joiner looks clock: " + s + " not in this game version");
+            }
+        }
+
+        static void Prefix(out float __state)
+        {
+            __state = -1f;
+            if (Coop.Role != Role.Client || Coop.I == null || !Coop.I.ClientLoaded) return;
+            var tm = TimeManager.Instance;
+            if (tm == null || tm.m_NormalTimeEnabled) return;
+            __state = tm.m_NormalDelta;
+            tm.m_NormalDelta = Speed.HostPaused ? 0f : Time.deltaTime * tm.m_TimeScale;
+        }
+
+        static void Finalizer(float __state)
+        {
+            if (__state >= 0f && TimeManager.Instance != null) TimeManager.Instance.m_NormalDelta = __state;
+        }
+    }
+
     // An item jumping out (seeds and logs from a felled tree, a crop's harvest) drags a white trail that is a child of the
     // item. Removing an item mid-jump (the game's StopUsing; on the joiner every time sync replaces or picks it up)
     // dropped the jump without stopping its trail: the trail kept following the item, and as items are reused from a
@@ -362,7 +428,7 @@ namespace AutonautsCoop
         public static int Played;
 
         /// Particles of a work stroke the joiner may be asked to play (Farmer.CreateParticles names, plus wood chips).
-        public static readonly string[] StrokeParticles = { "Dig", "Hoe", "Pickaxe", "Splash", "SplashSmall", "CutGrass", "ChopChips" };
+        public static readonly string[] StrokeParticles = { "Dig", "Hoe", "Pickaxe", "Splash", "SplashSmall", "CutGrass", "ChopChips", "BuildDust" };
         static int strokeFrame, strokesThisFrame;
 
         /// Host: a work stroke's particles (a hoe's dirt, a pickaxe's sparks...), at most a dozen a frame.
@@ -402,10 +468,26 @@ namespace AutonautsCoop
                     if (k == "dig") { DigFx.Queue(e[0].AsInt, e[2].AsInt, e[3].AsFloat, new Vector3(e[4].AsFloat, e[5].AsFloat, e[6].AsFloat)); Played++; continue; }
                     if (k == "digend") { DigFx.Queue(e[0].AsInt, -1, 0f, Vector3.zero); continue; }
                     if (k == "ind") { BotStatus.ClientApply(e[0].AsInt, e[2].AsInt, e[3].AsInt, e[4].AsInt); continue; }
+                    if (k == "jump")
+                    {
+                        JumpFx.Receive(e[0].AsInt, new Vector3(e[2].AsFloat, e[3].AsFloat, e[4].AsFloat), new Vector3(e[5].AsFloat, e[6].AsFloat, e[7].AsFloat), e[8].AsFloat, e[9].AsFloat);
+                        continue;
+                    }
                     if (k.StartsWith("p:"))
                     {
                         string pn = k.Substring(2);
                         if (Array.IndexOf(StrokeParticles, pn) < 0 || !ParticlesManager.Instance) continue;
+                        if (pn == "BuildDust")
+                        {
+                            // a builder landing on a blueprint: the game's puff, the building's hop and its sound
+                            ParticlesManager.Instance.CreateParticles("BuildDust", new Vector3(e[2].AsFloat, e[3].AsFloat, e[4].AsFloat), Quaternion.Euler(90f, 0f, 0f), true);
+                            var bf = ObjectTypeList.Instance.GetObjectFromUniqueID(e[0].AsInt, false) as Farmer;
+                            var cfb = bf && bf.m_EngagedObject ? bf.m_EngagedObject.GetComponent<ConverterFoundation>() : null;
+                            if (cfb) { try { cfb.FarmerJump(); } catch (Exception ex) { Plugin.Log("build hop: " + ex.Message); } }
+                            if (bf) { try { AudioManager.Instance.StartEvent("BuildingBlueprintJump", bf); } catch { } }
+                            Played++;
+                            continue;
+                        }
                         var pp = ParticlesManager.Instance.CreateParticles(pn, new Vector3(e[2].AsFloat, e[3].AsFloat, e[4].AsFloat), Quaternion.Euler(-90f, 0f, 0f));
                         ParticlesManager.Instance.DestroyParticles(pp, true);
                         Played++;
@@ -441,6 +523,157 @@ namespace AutonautsCoop
             }
         }
     }
+
+    // ---------------- things thrown, put in, taken out and popped out (the game's jumps) ----------------
+    // A farmer putting something into a blueprint, machine or storage throws it from its hand in an arc with a white
+    // trail; taking from a storage throws it back to the hand; machines, trees and crops pop out what they make. Those
+    // jumps start in the game's work, which runs on the host only: on the joiner the item vanished from the hand and
+    // showed up where it went (0.15.6: "the drop animation isn't there for joiners", next to a video of the game).
+    // The host sends each jump ("jump": [uid, "jump", start x y z, end x y z, height, seconds]). The joiner flies a
+    // copy of the item's look on the same arc, trail and timing (only its meshes: no game code runs, nothing in the
+    // world changes), the real item hidden meanwhile. Effects are applied before the objects of the same message, so
+    // the copy is taken while the item is still in the hand. An item the host just made (not here yet) is waited for
+    // half a second. Only jumps in view are played.
+    public static class JumpFx
+    {
+        class Flight
+        {
+            public GameObject Root; public TrailMaker2 Trail;
+            public readonly List<Renderer> Hidden = new List<Renderer>();
+            public BaseClass Obj; public int Uid;
+            public Vector3 S, E; public float H, T, D, HoldUntil;
+        }
+        struct Waiting { public int Uid; public Vector3 S, E; public float H, D, Until; }
+        static readonly List<Flight> flights = new List<Flight>();
+        static readonly List<Waiting> waiting = new List<Waiting>();
+        public const int MaxFlights = 60;
+        public static int Played;   // stats/tests
+        static int errors;
+
+        static float R(float v) => Mathf.Round(v * 100f) / 100f;
+
+        /// Host: a jump the game just started.
+        public static void HostAdd(SpawnAnimation a)
+        {
+            if (Coop.Role != Role.Host || !(a is SpawnAnimationJump j)) return;
+            var o = j.m_NewObject;
+            if (!o || o.m_UniqueID <= 0 || o is Farmer) return;   // players and bots: their moves go as "mv"
+            float d = j.m_Delay > 0.01f ? j.m_Delay : 0.2f;
+            Fx.HostRecord(o, "jump", R(j.m_StartPosition.x), R(j.m_StartPosition.y), R(j.m_StartPosition.z),
+                          R(j.m_EndPosition.x), R(j.m_EndPosition.y), R(j.m_EndPosition.z), R(j.m_JumpHeight), R(d));
+        }
+
+        static bool InView(Vector3 p)
+        {
+            var cam = CameraManager.m_ValidInstance && CameraManager.Instance ? CameraManager.Instance.m_Camera : null;
+            if (!cam) return false;
+            var v = cam.WorldToViewportPoint(p);
+            return v.z > 0f && v.x > -0.2f && v.x < 1.2f && v.y > -0.2f && v.y < 1.2f;
+        }
+
+        /// Joiner: a jump from the host (called while the delta is applied, before its objects).
+        public static void Receive(int uid, Vector3 s, Vector3 e, float h, float d)
+        {
+            if (Coop.Role != Role.Client || flights.Count >= MaxFlights || (!InView(s) && !InView(e))) return;
+            var o = ObjectTypeList.Instance.GetObjectFromUniqueID(uid, false);
+            if (o) { Start(o, s, e, h, d); return; }
+            if (waiting.Count < MaxFlights) waiting.Add(new Waiting { Uid = uid, S = s, E = e, H = h, D = d, Until = Time.realtimeSinceStartup + 0.5f });
+        }
+
+        static void Start(BaseClass o, Vector3 s, Vector3 e, float h, float d)
+        {
+            if (o is Farmer) return;
+            try
+            {
+                for (int i = flights.Count - 1; i >= 0; i--) if (flights[i].Uid == o.m_UniqueID) { End(flights[i]); flights.RemoveAt(i); }   // sent again: start over
+                var f = new Flight { Obj = o, Uid = o.m_UniqueID, S = s, E = e, H = h, D = Mathf.Max(0.05f, d) };
+                f.Root = new GameObject("CoopJump");
+                f.Root.transform.position = o.transform.position;
+                f.Root.transform.rotation = o.transform.rotation;
+                foreach (var r in o.GetComponentsInChildren<MeshRenderer>())
+                {
+                    if (!r || !r.enabled || !r.gameObject.activeInHierarchy) continue;
+                    var mf = r.GetComponent<MeshFilter>();
+                    if (!mf || !mf.sharedMesh) continue;
+                    var part = new GameObject("part");
+                    part.layer = r.gameObject.layer;
+                    part.transform.SetParent(f.Root.transform, false);
+                    part.transform.position = r.transform.position;
+                    part.transform.rotation = r.transform.rotation;
+                    part.transform.localScale = r.transform.lossyScale;   // (the copy's root has no scale)
+                    part.AddComponent<MeshFilter>().sharedMesh = mf.sharedMesh;
+                    part.AddComponent<MeshRenderer>().sharedMaterials = r.sharedMaterials;
+                    r.enabled = false; f.Hidden.Add(r);
+                }
+                if (f.Hidden.Count == 0) { UnityEngine.Object.Destroy(f.Root); return; }   // nothing showing (inside a machine)
+                f.Root.transform.position = s;
+                if (TrailManager.Instance) f.Trail = TrailManager.Instance.StartTrail(f.Root.transform);
+                flights.Add(f);
+                Played++;
+            }
+            catch (Exception ex) { if (errors++ < 5) Plugin.Log("jump fx " + o.m_UniqueID + ": " + ex.Message); }
+        }
+
+        /// The real item is still in a hand the jump went away from: sync hasn't moved it yet.
+        static bool LeftInHand(Flight f)
+        {
+            var o = f.Obj;
+            if (!o || o.m_UniqueID != f.Uid || !o.transform.parent) return false;
+            var holder = o.transform.parent.GetComponentInParent<Farmer>();
+            return holder && (holder.transform.position - f.E).sqrMagnitude > Tile.m_Size * Tile.m_Size * 2.25f;
+        }
+
+        static void DropCopy(Flight f)
+        {
+            if (f.Trail && TrailManager.Instance) { try { TrailManager.Instance.StopTrail(f.Trail); } catch { } }
+            f.Trail = null;
+            if (f.Root) UnityEngine.Object.Destroy(f.Root);
+            f.Root = null;
+        }
+
+        static void Show(Flight f) { foreach (var r in f.Hidden) if (r) r.enabled = true; f.Hidden.Clear(); }
+        static void End(Flight f) { DropCopy(f); Show(f); }
+
+        /// Every frame (Menu.cs).
+        public static void Tick()
+        {
+            if (flights.Count == 0 && waiting.Count == 0) return;
+            bool live = Coop.Role == Role.Client && Coop.I != null && Coop.I.ClientLoaded;
+            if (!live) { foreach (var f in flights) End(f); flights.Clear(); waiting.Clear(); return; }
+            float now = Time.realtimeSinceStartup;
+            for (int i = waiting.Count - 1; i >= 0; i--)
+            {
+                var w = waiting[i];
+                var o = ObjectTypeList.Instance.GetObjectFromUniqueID(w.Uid, false);
+                if (o) { waiting.RemoveAt(i); Start(o, w.S, w.E, w.H, w.D); }
+                else if (now > w.Until) waiting.RemoveAt(i);
+            }
+            var tm = TimeManager.Instance;
+            float dt = tm == null || Speed.HostPaused ? 0f : Time.deltaTime * tm.m_TimeScale;
+            for (int i = flights.Count - 1; i >= 0; i--)
+            {
+                var f = flights[i];
+                if (f.Root)
+                {
+                    // as SpawnAnimationJump.UpdatePosition: a straight line with a sine on top
+                    float p = Mathf.Clamp01(f.T / f.D);
+                    var pos = Vector3.Lerp(f.S, f.E, p);
+                    pos.y += Mathf.Sin(p * Mathf.PI) * f.H;
+                    f.Root.transform.position = pos;
+                    f.T += dt;
+                    if (f.T < f.D) continue;
+                    DropCopy(f);   // landed
+                    f.HoldUntil = now + 1f;
+                }
+                if (LeftInHand(f) && now < f.HoldUntil) continue;   // hidden until sync puts it where it went (a second at most)
+                Show(f);
+                flights.RemoveAt(i);
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(SpawnAnimationManager), nameof(SpawnAnimationManager.Add))]
+    static class P_FxJumps { static void Postfix(SpawnAnimation NewAnimation) { if (Coop.Role == Role.Host) JumpFx.HostAdd(NewAnimation); } }
 
     // A pine loses a layer of leaves at each quarter of the chopping (TreePine.UpdateChops, called by the chopper's
     // strokes, which only run on the host): the joiner saw a whole tree until it fell.
@@ -743,6 +976,334 @@ namespace AutonautsCoop
 
         /// A scene change destroys the HUD with our labels: forget them.
         public static void Clear() { foreach (var kv in shown) if (kv.Value) UnityEngine.Object.Destroy(kv.Value); shown.Clear(); }
+    }
+
+    // ---------------- building a blueprint ----------------
+    // A blueprint being built makes the building hop and puffs dust on a timer of the game clock, but only while nobody
+    // is engaged with it; when someone builds it by hand, the builder's own hops do (FarmerEngagedBuilding, a puff and
+    // a hop each time the builder lands). On the joiner that clock stands at zero, which is inside the "puff now"
+    // window: the blueprint puffed every frame (60 a second, a thick white disc on the ground, three times the game's),
+    // and as our copy of the blueprint never knows who is building it on the host, it did that while someone built it
+    // by hand too. Now the blueprint's own hop runs on the joiner's clock, the builder our copy shows engaged with it
+    // counts as its engager (so its puffs are the builder's, as in the game), and the host sends each of the builder's
+    // puffs (P_FxBuildHop below), played here with the building's hop and sound.
+    static class Builders
+    {
+        static int frame = -1;
+        static readonly Dictionary<Actionable, Farmer> by = new Dictionary<Actionable, Farmer>();
+        public static Farmer Of(Actionable a)
+        {
+            if (frame != Time.frameCount)
+            {
+                frame = Time.frameCount; by.Clear();
+                var cm = CollectionManager.Instance;
+                if (cm != null)
+                {
+                    var pl = cm.GetPlayers();
+                    if (pl != null) foreach (var b in pl) Add(b as Farmer);
+                    var ws = cm.GetCollection("Worker");
+                    if (ws != null) foreach (var kv in ws) Add(kv.Key as Farmer);
+                }
+            }
+            return a && by.TryGetValue(a, out var f) ? f : null;
+        }
+        static void Add(Farmer f) { if (f && f.m_EngagedObject && !by.ContainsKey(f.m_EngagedObject)) by[f.m_EngagedObject] = f; }
+    }
+
+    [HarmonyPatch(typeof(ConverterFoundation), "UpdateConverting")]
+    static class P_JoinerBlueprintBuild
+    {
+        struct S { public bool On, Swapped; public float Delta; public Actionable Engager; }
+        static void Prefix(ConverterFoundation __instance, out S __state)
+        {
+            __state = default(S);
+            if (Coop.Role != Role.Client || Coop.I == null || !Coop.I.ClientLoaded) return;
+            var tm = TimeManager.Instance;
+            if (tm == null || tm.m_NormalTimeEnabled) return;
+            __state.On = true; __state.Delta = tm.m_NormalDelta;
+            tm.m_NormalDelta = Speed.HostPaused ? 0f : Time.deltaTime * tm.m_TimeScale;
+            if (!__instance.m_Engager)
+            {
+                var b = Builders.Of(__instance);
+                if (b) { __state.Swapped = true; __state.Engager = __instance.m_Engager; __instance.m_Engager = b; }
+            }
+        }
+        static void Finalizer(ConverterFoundation __instance, S __state)
+        {
+            if (!__state.On) return;
+            if (TimeManager.Instance != null) TimeManager.Instance.m_NormalDelta = __state.Delta;
+            if (__state.Swapped) __instance.m_Engager = __state.Engager;
+        }
+    }
+
+    // Host: the builder's puffs (FarmerEngagedBuilding makes them) go to the joiners as work strokes.
+    [HarmonyPatch(typeof(FarmerEngagedBuilding), nameof(FarmerEngagedBuilding.Update))]
+    static class P_FxBuildHop
+    {
+        public static Farmer Current;
+        static void Prefix(FarmerEngagedBuilding __instance) { Current = Coop.Role == Role.Host ? __instance.m_Farmer : null; }
+        static void Finalizer() { Current = null; }
+    }
+
+    [HarmonyPatch(typeof(ParticlesManager), nameof(ParticlesManager.CreateParticles))]
+    static class P_FxBuildDust
+    {
+        static void Postfix(string Name, Vector3 LocalPosition)
+        {
+            var f = P_FxBuildHop.Current;
+            if (f && Name == "BuildDust") Fx.HostStroke(f, "BuildDust", LocalPosition);
+        }
+    }
+
+    // ---------------- jumps whose item is gone ----------------
+    // A jump (an item popping out and flying: a heart out of a folk, logs out of a tree, a bot's drop) is kept in the
+    // game's list by its item. When our copy of the world removed that item mid-jump without the game's own clean-up
+    // (rebuilt together with what held it, or a jump that came with the join save for an item the host had already
+    // used), the jump stayed listed, and its end reached for the removed item: the game's red error box right after
+    // joining (0.14.1), and the same jump failing again every frame. Such jumps are dropped before the list is played.
+    [HarmonyPatch(typeof(SpawnAnimationManager), "Update")]
+    static class P_SpawnDeadSkip
+    {
+        static readonly AccessTools.FieldRef<SpawnAnimationManager, Dictionary<BaseClass, SpawnAnimation>> objects =
+            AccessTools.FieldRefAccess<SpawnAnimationManager, Dictionary<BaseClass, SpawnAnimation>>("m_Objects");
+        static readonly List<BaseClass> dead = new List<BaseClass>();
+        public static int Dropped;
+        static int swallowed;
+
+        static void Prefix(SpawnAnimationManager __instance)
+        {
+            if (Coop.Role == Role.Off) return;
+            var d = objects(__instance);
+            if (d == null || d.Count == 0) return;
+            dead.Clear();
+            foreach (var kv in d)
+            {
+                var o = kv.Value != null ? kv.Value.m_NewObject : null;
+                if (!kv.Key || !o || o.m_UniqueID == -1) dead.Add(kv.Key);
+            }
+            if (dead.Count == 0) return;
+            foreach (var k in dead) d.Remove(k);
+            Dropped += dead.Count;
+            if (Dropped <= 20) Plugin.Log("jumps: dropped " + dead.Count + " whose item was already removed (" + Dropped + " so far)");
+        }
+
+        // joiner: anything else a jump's end trips over is logged, not shown as the game's error box
+        static Exception Finalizer(Exception __exception)
+        {
+            if (__exception == null || Coop.Role != Role.Client) return __exception;
+            if (swallowed++ < 5) Plugin.Log("jumps: a jump's end failed here (" + __exception.GetType().Name + ": " + __exception.Message + ")");
+            return null;
+        }
+    }
+
+    // ---------------- the other players' names over their characters ----------------
+    // Everyone looks alike from afar (hair and overalls help close up): each other player's name floats over their
+    // character, in their hair colour, in the game's own bot-name text (font and outline). It keeps its size on screen
+    // at any zoom, as the "Being programmed by" label does, so it can be read zoomed out (the game's own names shrink
+    // with distance). The names come with the looks from the host. Player > ShowNames in the config turns them off.
+    public static class NameTags
+    {
+        class Tag { public GameObject Go; public BaseText Text; public UnityEngine.UI.Image Arrow; public string Name; public Color Colour; }
+        static readonly Dictionary<int, Tag> tags = new Dictionary<int, Tag>();
+        static readonly List<int> gone = new List<int>();
+        static readonly HashSet<int> seen = new HashSet<int>();
+        static GameObject prefab;
+        static bool failed;
+        static int errors;
+        static BepInEx.Configuration.ConfigEntry<bool> cfg;
+        public static int Shown;   // diagnostics/tests
+
+        static bool On()
+        {
+            if (cfg == null && Plugin.Instance != null)
+                cfg = Plugin.Instance.Config.Bind("Player", "ShowNames", true, "Show the other players' names over their characters, in their hair colour");
+            return cfg == null || cfg.Value;
+        }
+
+        public static void Tick()
+        {
+            try { TickInner(); }
+            catch (Exception e) { if (errors++ < 5) Plugin.Log("name tags: " + e.Message); if (errors > 50) failed = true; }
+        }
+
+        static void TickInner()
+        {
+            seen.Clear();
+            var hud = HudManager.Instance;
+            bool show = Coop.Role != Role.Off && !failed && On() && Coop.InGame() && !Coop.LeavingWorld()
+                        && hud && hud.m_WorkerNamesRootTransform && CameraManager.m_ValidInstance && CollectionManager.Instance != null;
+            if (show)
+            {
+                int me = Coop.Role == Role.Host ? Sync.HostPlayerUID : Sync.MyPlayerUID;
+                var players = CollectionManager.Instance.GetPlayers();
+                if (players != null)
+                    foreach (var b in players)
+                    {
+                        var fp = b as FarmerPlayer;
+                        if (!fp || fp.m_UniqueID <= 0 || fp.m_UniqueID == me) continue;
+                        string name = Hair.NameOf(fp.m_UniqueID);
+                        if (string.IsNullOrEmpty(name)) continue;
+                        if (!tags.TryGetValue(fp.m_UniqueID, out var t) || !t.Go)
+                        {
+                            t = Make();
+                            if (t == null) break;
+                            tags[fp.m_UniqueID] = t;
+                        }
+                        seen.Add(fp.m_UniqueID);
+                        var c = Readable(Hair.HairColourOf(fp.m_UniqueID));
+                        if (t.Name != name) { t.Name = name; t.Text.SetText(name); }
+                        if (t.Colour != c) { t.Colour = c; t.Text.SetColour(c); }
+                        Place(t, fp);
+                    }
+            }
+            gone.Clear();
+            foreach (var kv in tags) if (!seen.Contains(kv.Key)) gone.Add(kv.Key);
+            foreach (var u in gone) { var t = tags[u]; if (t.Go) UnityEngine.Object.Destroy(t.Go); if (t.Arrow) UnityEngine.Object.Destroy(t.Arrow.gameObject); tags.Remove(u); }
+            Shown = tags.Count;
+        }
+
+        /// The text of the game's bot name (WorkerArrow prefab), without its arrow.
+        static Tag Make()
+        {
+            var root = HudManager.Instance.m_WorkerNamesRootTransform;
+            if (!prefab) prefab = AssetManager.LoadPrefab("Prefabs/WorldObjects/Other/WorkerArrow");
+            if (!prefab || !root) { failed = true; Plugin.Log("name tags: the game's bot-name text isn't here; no names over players"); return null; }
+            var whole = UnityEngine.Object.Instantiate(prefab, root);
+            var textT = whole.transform.Find("Text");
+            var bt = textT ? textT.GetComponent<BaseText>() : null;
+            if (!bt) { UnityEngine.Object.Destroy(whole); failed = true; Plugin.Log("name tags: the bot-name prefab has no text; no names over players"); return null; }
+            textT.SetParent(root, false);
+            // its arrow too, for players out of view while the player list is hovered
+            var imgT = whole.transform.Find("Image");
+            var img = imgT ? imgT.GetComponent<UnityEngine.UI.Image>() : null;
+            if (img) { imgT.SetParent(root, false); imgT.gameObject.name = "CoopPlayerArrow"; imgT.gameObject.SetActive(false); img.raycastTarget = false; DressArrow(img); }
+            UnityEngine.Object.Destroy(whole);   // the rest and its WorkerArrow (it has no bot)
+            var go = textT.gameObject;
+            go.name = "CoopPlayerName";
+            go.SetActive(true);
+            foreach (var g in go.GetComponentsInChildren<UnityEngine.UI.Graphic>(true)) g.raycastTarget = false;   // never in the way of a click
+            return new Tag { Go = go, Text = bt, Arrow = img, Colour = new Color(0f, 0f, 0f, 0f) };
+        }
+
+        static void Show(GameObject g, Vector2 screen, float scale)
+        {
+            if (!g.activeSelf) g.SetActive(true);
+            g.transform.localPosition = HudManager.Instance.ScreenToCanvas(new Vector3(screen.x, screen.y, 1f));
+            if (g.transform.localScale.x != scale) g.transform.localScale = new Vector3(scale, scale, scale);
+        }
+
+        static void Place(Tag t, FarmerPlayer fp)
+        {
+            var cam = CameraManager.Instance.m_Camera;
+            var world = fp.transform.position + Vector3.up * 4f;   // over the head (a bot's name sits at 3)
+            var sp = cam.WorldToScreenPoint(world);
+            bool hover = PlayerList.Hovered;
+            float w = Screen.width, h = Screen.height, m = EdgeMargin;
+            bool inView = sp.z > 0f && sp.x >= m && sp.x <= w - m && sp.y >= m && sp.y <= h - m;
+            if (!fp.gameObject.activeInHierarchy || (!hover && sp.z <= 0f))
+            {
+                if (t.Go.activeSelf) t.Go.SetActive(false);
+                if (t.Arrow && t.Arrow.gameObject.activeSelf) t.Arrow.gameObject.SetActive(false);
+                return;
+            }
+            if (!hover || inView || !t.Arrow)
+            {
+                if (t.Arrow && t.Arrow.gameObject.activeSelf) t.Arrow.gameObject.SetActive(false);
+                Show(t.Go, new Vector2(sp.x, sp.y), hover ? TagScale * 1.3f : TagScale);   // (a little bigger while the list is hovered)
+                return;
+            }
+            // out of view while the player list is hovered: an arrow at the screen's edge pointing at them, their name inside it
+            var c = new Vector2(w * 0.5f, h * 0.5f);
+            var d = new Vector2(sp.x, sp.y) - c;
+            if (sp.z < 0f) d = -d;   // (behind the camera: the screen point comes out mirrored)
+            if (d.sqrMagnitude < 1f) d = Vector2.down;
+            float k = Mathf.Min((w * 0.5f - m) / Mathf.Max(0.001f, Mathf.Abs(d.x)), (h * 0.5f - m) / Mathf.Max(0.001f, Mathf.Abs(d.y)));
+            var edge = c + d * k;
+            var dir = d.normalized;
+            var arrow = t.Arrow.gameObject;
+            Show(arrow, edge, TagScale);
+            arrow.transform.localRotation = Quaternion.Euler(0f, 0f, Mathf.Atan2(dir.y, dir.x) * Mathf.Rad2Deg + 90f);   // (the game's arrow points down)
+            if (t.Arrow.color != t.Colour) t.Arrow.color = t.Colour;
+            Show(t.Go, edge - dir * 60f, TagScale);
+        }
+        public static float EdgeMargin = 70f;
+
+        /// A screen point (from WorldToScreenPoint) well inside the screen.
+        public static bool InView(Vector3 sp)
+        {
+            float m = EdgeMargin;
+            return sp.z > 0f && sp.x >= m && sp.x <= Screen.width - m && sp.y >= m && sp.y <= Screen.height - m;
+        }
+        /// Where on the screen's edge an arrow to that point goes, and which way it points.
+        public static void EdgeOf(Vector3 sp, out Vector2 edge, out Vector2 dir)
+        {
+            float w = Screen.width, h = Screen.height, m = EdgeMargin;
+            var c = new Vector2(w * 0.5f, h * 0.5f);
+            var d = new Vector2(sp.x, sp.y) - c;
+            if (sp.z < 0f) d = -d;   // (behind the camera: the screen point comes out mirrored)
+            if (d.sqrMagnitude < 1f) d = Vector2.down;
+            float k = Mathf.Min((w * 0.5f - m) / Mathf.Max(0.001f, Mathf.Abs(d.x)), (h * 0.5f - m) / Mathf.Max(0.001f, Mathf.Abs(d.y)));
+            edge = c + d * k;
+            dir = d.normalized;
+        }
+        /// The rotation of the game's (downward) arrow that points it along dir.
+        public static Quaternion ArrowTurn(Vector2 dir) => Quaternion.Euler(0f, 0f, Mathf.Atan2(dir.y, dir.x) * Mathf.Rad2Deg + 90f);
+
+        /// The text and arrow of the game's bot name (WorkerArrow prefab), under the bot-name layer of the HUD.
+        public static bool MakeMarker(out GameObject textGo, out BaseText text, out UnityEngine.UI.Image arrow)
+        {
+            textGo = null; text = null; arrow = null;
+            var root = HudManager.Instance ? HudManager.Instance.m_WorkerNamesRootTransform : null;
+            if (!prefab) prefab = AssetManager.LoadPrefab("Prefabs/WorldObjects/Other/WorkerArrow");
+            if (!prefab || !root) return false;
+            var whole = UnityEngine.Object.Instantiate(prefab, root);
+            var textT = whole.transform.Find("Text");
+            var imgT = whole.transform.Find("Image");
+            text = textT ? textT.GetComponent<BaseText>() : null;
+            arrow = imgT ? imgT.GetComponent<UnityEngine.UI.Image>() : null;
+            if (!text || !arrow) { UnityEngine.Object.Destroy(whole); text = null; arrow = null; return false; }
+            textT.SetParent(root, false); imgT.SetParent(root, false);
+            UnityEngine.Object.Destroy(whole);
+            textGo = textT.gameObject; textGo.SetActive(true); imgT.gameObject.SetActive(true);
+            foreach (var g in textGo.GetComponentsInChildren<UnityEngine.UI.Graphic>(true)) g.raycastTarget = false;
+            arrow.raycastTarget = false;
+            DressArrow(arrow);
+            return true;
+        }
+
+        /// The bot "arrow" image is really the plate behind a bot's name (the game colours it with the bot's group): it
+        /// showed as a plain rectangle. The game's down arrow (the bot list's sort button), at a small size.
+        public static void DressArrow(UnityEngine.UI.Image img)
+        {
+            if (!img) return;
+            try
+            {
+                var sp = AssetManager.LoadSprite("Textures/Hud/Tabs/SortDownArrow");
+                if (!sp && arrowLogged++ == 0) Plugin.Log("arrow picture: Textures/Hud/Tabs/SortDownArrow not found");
+                if (sp) img.sprite = sp;
+                img.preserveAspect = true;
+                var rt = img.rectTransform;
+                float aspect = sp && sp.rect.width > 0f ? sp.rect.height / sp.rect.width : 1f;
+                rt.sizeDelta = new Vector2(ArrowWidth, ArrowWidth * aspect);
+            }
+            catch (Exception e) { Plugin.Log("arrow picture: " + e.Message); }
+        }
+        public static float ArrowWidth = 34f;
+        static int arrowLogged;
+        public static void Put(GameObject g, Vector2 screen, float scale) => Show(g, screen, scale);
+        public static Color ReadableColour(Color32 c) => Readable(c);
+        /// The size on screen: what the game's bot names have at a middle zoom.
+        public static float TagScale = 1f;
+
+        /// The hair colour, lifted a little when it is too dark to read (the brown).
+        static Color Readable(Color32 c32)
+        {
+            Color c = c32;
+            float lum = 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
+            if (lum < 0.3f) c = Color.Lerp(c, Color.white, 0.35f);
+            c.a = 1f;
+            return c;
+        }
     }
 
     // ---------------- a bot someone else is programming is locked in the bot list too ----------------

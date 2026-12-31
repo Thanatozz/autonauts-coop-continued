@@ -559,6 +559,109 @@ namespace AutonautsCoop
 
     [HarmonyPatch(typeof(TimeManager), nameof(TimeManager.SetTimeScale))]
     static class P_SpeedSet { static bool Prefix() => Coop.Role != Role.Client || Sync.Applying; }
+
+    // Host, in a session: the game's screens that stop the world while they are open (the Autopedia, research, the
+    // academy, evolution, industry and the settlement tree, a speech ceremony, the platform's own pause) stopped it for
+    // everyone, and the joiners were not told why. In co-op only the pause menu pauses (the joiners see "The host
+    // paused the game"); those screens leave the world running. Alone, or as a joiner, they pause as always.
+    [HarmonyPatch]
+    static class P_HostScreensKeepTime
+    {
+        static readonly HashSet<object> skipped = new HashSet<object>();
+        static object current;
+        public static int Kept;   // stats/tests
+
+        static IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        {
+            foreach (var tn in new[] { "GameStateAcademy", "GameStateAutopedia", "GameStateEvolution", "GameStateIndustry", "GameStateResearch",
+                                       "GameStateSettlementHierarchy", "GameStatePlatformPaused" })
+                foreach (var mn in new[] { "Awake", "OnDestroy" })
+                {
+                    var t = AccessTools.TypeByName(tn);
+                    var m = t != null ? AccessTools.DeclaredMethod(t, mn) : null;
+                    if (m != null) yield return m;
+                }
+            // (speech ceremonies pause as in the game: the ones shown over a screen animate on the pause clock, and
+            //  without it one stayed frozen and the host was stuck in it, 0.15.0)
+        }
+        static void Prefix(object __instance, out object __state) { __state = current; current = __instance; }
+        static void Finalizer(object __state) { current = __state; }
+
+        static readonly AccessTools.FieldRef<CeremonyManager, CeremonyBase> currentCeremony = AccessTools.FieldRefAccess<CeremonyManager, CeremonyBase>("m_CurrentCeremony");
+        /// A ceremony on screen or under way (it may open the Autopedia itself to show what was unlocked): the screens
+        /// pause as in the game then, as the ceremony's own animation counts on it.
+        static bool CeremonyBusy()
+        {
+            var g = GameStateManager.Instance;
+            if (g && g.GetState(GameStateManager.State.Ceremony)) return true;
+            var cm = CeremonyManager.Instance;
+            return cm && currentCeremony(cm);
+        }
+
+        /// TimeManager.PauseAll from one of those screens, while hosting: skip it (and later its UnPauseAll).
+        public static bool SkipPause(bool screen)
+        {
+            if (screen || current == null || Coop.Role != Role.Host || CeremonyBusy()) return false;
+            skipped.Add(current); Kept++;
+            if (Kept <= 10) Plugin.Log("kept the world running for " + current.GetType().Name + " (in co-op only the pause menu pauses)");
+            return true;
+        }
+        /// Its matching UnPauseAll: skipped only if the pause was (a screen opened alone, closed after hosting began, unpauses).
+        public static bool SkipUnpause(bool screen) => !screen && current != null && skipped.Remove(current);
+
+        /// A ceremony starts while a screen whose pause was skipped is open (an unlock shown at once over the Autopedia,
+        /// which the game opens itself to show a discovery): pause now, as that screen would have, so the ceremony runs
+        /// on the pause clock it needs (0.15.1: the host stuck in the discovery screen). The screen unpauses as it closes.
+        public static void PauseForCeremony()
+        {
+            if (skipped.Count == 0 || TimeManager.Instance == null) return;
+            skipped.Clear();
+            var was = current; current = null;
+            try { TimeManager.Instance.PauseAll(); } finally { current = was; }
+            Plugin.Log("a ceremony over a screen that kept the world running: paused, as the game does");
+        }
+    }
+
+    [HarmonyPatch]
+    static class P_CeremonyPausesFirst
+    {
+        static IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        {
+            foreach (var mn in new[] { "StartCeremony", "StartImmediateCeremony", "DoCertificateAcademyEnded", "DoResearchLevelUnlocked" })
+            {
+                var m = AccessTools.DeclaredMethod(typeof(CeremonyManager), mn);
+                if (m != null) yield return m;
+            }
+        }
+        static void Prefix() { if (Coop.Role == Role.Host) P_HostScreensKeepTime.PauseForCeremony(); }
+    }
+
+    // ...but with the world running in those screens, a milestone can complete while one is open, and the game started
+    // its ceremony over that screen: the host was stuck in the Academy, unable to do anything, when a pinned plan was
+    // done (0.15.0). The game only expected ceremonies in the normal view there (the world was stopped). In a session
+    // they wait until the player is back in the normal view.
+    [HarmonyPatch(typeof(CeremonyManager), nameof(CeremonyManager.CheckForNewCeremonies))]
+    static class P_CeremonyWaitsForNormal
+    {
+        static readonly HashSet<GameStateManager.State> hold = new HashSet<GameStateManager.State>
+        {
+            GameStateManager.State.Academy, GameStateManager.State.Autopedia, GameStateManager.State.Evolution,
+            GameStateManager.State.Industry, GameStateManager.State.Research, GameStateManager.State.SettlementHierarchy,
+            GameStateManager.State.PlatformPaused,
+        };
+        static bool Prefix()
+        {
+            if (Coop.Role == Role.Off) return true;
+            var g = GameStateManager.Instance;
+            return !(g && hold.Contains(g.GetActualState()));
+        }
+    }
+
+    [HarmonyPatch(typeof(TimeManager), nameof(TimeManager.PauseAll))]
+    static class P_PauseOnlyMenu { static bool Prefix(bool PauseScreenEnabled) => !P_HostScreensKeepTime.SkipPause(PauseScreenEnabled); }
+
+    [HarmonyPatch(typeof(TimeManager), nameof(TimeManager.UnPauseAll))]
+    static class P_UnpauseOnlyMenu { static bool Prefix(bool PauseScreenEnabled) => !P_HostScreensKeepTime.SkipUnpause(PauseScreenEnabled); }
 }
 
 
@@ -629,5 +732,39 @@ namespace AutonautsCoop
                 { var s = Shared.Get(kv.Key); if (s != null && s.Editing()) Menu.Toast(who[kv.Key] + " is editing " + s.Label); }
         }
         public static void Reset() { owner.Clear(); who.Clear(); }
+    }
+}
+
+namespace AutonautsCoop
+{
+    /// A sign's area shows while a player carries it (FarmerCarry.CheckSpecialAddCarry: "held by a FarmerPlayer").
+    /// In single player that is always you; here every player is a FarmerPlayer, so the area of a sign another player
+    /// carried showed (and moved with them) on everyone's screen. Only the player carrying it sees it now, as in the
+    /// game; hovering a sign still shows its area to anyone.
+    [HarmonyPatch(typeof(FarmerCarry), "CheckSpecialAddCarry")]
+    static class P_SignAreaOnlyForCarrier
+    {
+        static readonly AccessTools.FieldRef<FarmerCarry, Farmer> farmerOf = AccessTools.FieldRefAccess<FarmerCarry, Farmer>("m_Farmer");
+        public static bool NotMine;
+
+        public static bool IsMyPlayer(Farmer f)
+        {
+            if (!f || Coop.Role == Role.Off) return true;
+            int mine = Coop.Role == Role.Host ? Sync.HostPlayerUID : Sync.MyPlayerUID;
+            return mine < 0 || f.m_UniqueID == mine;
+        }
+
+        static void Prefix(FarmerCarry __instance)
+        {
+            var f = farmerOf(__instance);
+            NotMine = f && f.m_TypeIdentifier == ObjectType.FarmerPlayer && !IsMyPlayer(f);
+        }
+        static Exception Finalizer(Exception __exception) { NotMine = false; return __exception; }
+    }
+
+    [HarmonyPatch(typeof(Sign), nameof(Sign.SetBeingHeldByPlayer))]
+    static class P_SignHeldByOtherPlayer
+    {
+        static void Prefix(ref bool Held) { if (Held && P_SignAreaOnlyForCarrier.NotMine) Held = false; }
     }
 }

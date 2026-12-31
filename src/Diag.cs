@@ -171,7 +171,7 @@ namespace AutonautsCoop
 
         // ---------------- per frame ----------------
         static float nextSummary, frameSum, frameMax, gcWorst, plainWorst; static int frames, gcs, gcLast;
-        static long memLast, frameAlloc; static int bip0, vs0, sp0;
+        static long memLast, frameAlloc; static int bip0, vs0, sp0, keptModel0, keptProgram0;
         /// Running totals for the tests: collections, the worst frame one landed in, garbage made (bytes, all code).
         public static int GcTotal; public static float GcWorstEver; public static long AllocTotal;
         static int lastSelectTarget = -2; static GameStateManager.State lastState = GameStateManager.State.Total;
@@ -193,6 +193,8 @@ namespace AutonautsCoop
             // garbage collection pauses: a frame in which the collector ran
             int gcNow = GC.CollectionCount(0);
             long mem = Prof.Mem;
+            bool gcHere = gcNow != gcLast;
+            try { FrameWork.Check(dt, gcHere, test); } catch (Exception e) { if (FrameWork.Errors++ < 3) Log("slow frame check: " + e.Message); }
             if (gcNow != gcLast) { gcs += gcNow - gcLast; GcTotal += gcNow - gcLast; gcLast = gcNow; if (!test && dt > gcWorst) gcWorst = dt; if (!test && dt > GcWorstEver) GcWorstEver = dt; }
             else { if (!test && dt > plainWorst) plainWorst = dt; if (mem > memLast) { frameAlloc += mem - memLast; AllocTotal += mem - memLast; } }
             memLast = mem;
@@ -281,6 +283,10 @@ namespace AutonautsCoop
                     sb.Append(" (").Append(string.Join(", ", parts.ToArray())).Append(")");
                 }
                 Sync.RecreatedByTypeWindow.Clear();
+                var byKind = Sync.TakeApplyByKind(4);
+                if (byKind != null) sb.Append(" | apply by kind: ").Append(byKind);
+                sb.Append(" | bots kept: model ").Append(Sync.StatModelKept - keptModel0).Append(", program ").Append(Sync.StatProgramKept - keptProgram0);
+                keptModel0 = Sync.StatModelKept; keptProgram0 = Sync.StatProgramKept;
                 sb.Append(" | objects ").Append(Coop.ObjectCount());
                 if (NetSim.LagMs > 0 || NetSim.JitterMs > 0) sb.Append(" | SIMULATED LAG ").Append(NetSim.LagMs).Append("+").Append(NetSim.JitterMs).Append(" ms");
             }
@@ -392,6 +398,46 @@ namespace AutonautsCoop
 {
     /// Where the host's time goes: per named part, the worst single run and the total over the last 10 s
     /// (in the diagnostics "stats" line).
+    /// Joiner: what the mod did in each frame, so a slow frame (a stutter) can say what it was spent on. The diagnostics
+    /// run last in the mod's frame, and a frame's length is known one frame later: a slow frame is matched with the
+    /// work of the frame before the check.
+    public static class FrameWork
+    {
+        public class W { public double Apply, Purge, Late, Digest, Slowest; public int LateN, Objects; public string SlowestWhat; public bool Gc; }
+        static W cur = new W(), prev = new W();
+        public static int Errors, Logged;
+        static float lastLog;
+
+        public static W Now => cur;
+        public static void Obj(double ms, ObjectType kind, int uid)
+        {
+            cur.Objects++;
+            if (ms > cur.Slowest) { cur.Slowest = ms; cur.SlowestWhat = (kind == ObjectTypeList.m_Total ? "new object" : kind.ToString()) + " #" + uid; }
+        }
+
+        public static void Check(float dt, bool gc, bool test)
+        {
+            var report = prev;
+            prev = cur; prev.Gc = gc;
+            cur = report;
+            if (dt >= 0.1f && !test && Diag.On && Coop.Role == Role.Client && Logged < 3000 && Time.realtimeSinceStartup - lastLog >= 0.25f)
+            {
+                lastLog = Time.realtimeSinceStartup; Logged++;
+                double mod = report.Apply + report.Late + report.Digest;
+                var sb = new StringBuilder("slow frame ").Append((dt * 1000).ToString("F0")).Append(" ms: host updates ").Append(report.Apply.ToString("F0"))
+                    .Append(" ms (").Append(report.Objects).Append(" objects");
+                if (report.SlowestWhat != null) sb.Append(", slowest ").Append(report.SlowestWhat).Append(' ').Append(report.Slowest.ToString("F0")).Append(" ms");
+                if (report.Purge >= 1) sb.Append(", clean-up ").Append(report.Purge.ToString("F0")).Append(" ms");
+                sb.Append("), re-checks ").Append(report.LateN).Append(" in ").Append(report.Late.ToString("F0")).Append(" ms");
+                if (report.Digest >= 1) sb.Append(", digest ").Append(report.Digest.ToString("F0")).Append(" ms");
+                sb.Append(" | rest (game, drawing) ").Append(Math.Max(0, dt * 1000 - mod).ToString("F0")).Append(" ms");
+                if (report.Gc || gc) sb.Append(" | garbage collection");
+                Diag.Log(sb.ToString());
+            }
+            cur.Apply = cur.Purge = cur.Late = cur.Digest = cur.Slowest = 0; cur.LateN = cur.Objects = 0; cur.SlowestWhat = null; cur.Gc = false;
+        }
+    }
+
     public static class Prof
     {
         class P { public double Max, Sum; public int N; }

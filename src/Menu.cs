@@ -45,8 +45,11 @@ namespace AutonautsCoop
                 Notify.Tick(); JoinPanel.Tick(); EndedBox.Tick();
                 P_MainMenuCoopButton.Place();   // Continue shows or hides as the main menu comes back
                 LockLabels.Tick();
+                NameTags.Tick();
+                try { JumpFx.Tick(); } catch (Exception e) { Plugin.Log("jump fx: " + e.Message); }   // the host's throws, put-ins and pop-outs
                 // the host's pause, for joiners: a notice that stays while it lasts
-                Notify.Set("paused", Coop.Role == Role.Client && Coop.I.ClientLoaded && Speed.HostPaused ? "The host paused the game" : null);
+                // (and a dropped connection, in the middle of the screen; the player list in the corner)
+                try { Status.Tick(); } catch (Exception e) { Plugin.Log("status: " + e.Message); }
             }
             catch (Exception e) { Plugin.Log("ui tick: " + e.Message); }
         }

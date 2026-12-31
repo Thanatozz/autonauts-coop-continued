@@ -20,6 +20,7 @@ namespace AutonautsCoop
         public static int EngagedUid = -1;   // joiner: building whose menu/screen is open
         static int closedUid = -1, sentAtClose; static float closedAt;
         public static bool Disengaged;      // a disengage went out since the last open
+        public static bool UpgradeSent;     // joiner: an upgrade button's upgrade already went to the host
 
         public static SpacePort EngagedSpacePort()
         {
@@ -129,9 +130,11 @@ namespace AutonautsCoop
             if (a != "bop") return false;
             var o = ObjectTypeList.Instance.GetObjectFromUniqueID(n["b"].AsInt, false);
             if (!o) return true;
-            // only the building this joiner is engaged with (a sign also from the signs list, as anyone can there)
+            // only the building this joiner is engaged with (a sign also from the signs list, as anyone can there; the bot
+            // server screen upgrades the first server, whichever server the joiner opened it from)
             bool signEdit = (string)n["m"] == "sign" && o.GetComponent<Sign>();
-            if (!fp || (!signEdit && o.GetComponent<Actionable>().m_Engager != fp.GetComponent<Actionable>())) { Plugin.Log("bop " + (string)n["m"] + " refused: not engaged with " + o.m_UniqueID); return true; }
+            bool serverUpgrade = (string)n["m"] == "upgrade" && o.GetComponent<BotServer>() && fp && fp.m_EngagedObject && fp.m_EngagedObject.GetComponent<BotServer>();
+            if (!fp || (!signEdit && !serverUpgrade && o.GetComponent<Actionable>().m_Engager != fp.GetComponent<Actionable>())) { Plugin.Log("bop " + (string)n["m"] + " refused: not engaged with " + o.m_UniqueID); return true; }
             switch ((string)n["m"])
             {
                 case "cancel_build": o.GetComponent<Converter>()?.CancelBuild(); break;
@@ -139,7 +142,17 @@ namespace AutonautsCoop
                 case "research": o.GetComponent<ResearchStation>()?.SetCurrentResearchQuest((Quest.ID)n["q"].AsInt); break;
                 case "animal_stop": o.GetComponent<AnimalStation>()?.StopAll(); break;
                 case "storage_lock": o.GetComponent<Storage>()?.ToggleLock(); break;
-                case "upgrade": o.GetComponent<Building>()?.BeginUpgrade(); break;
+                case "upgrade":
+                {
+                    var bld = o.GetComponent<Building>();
+                    if (!bld) return true;
+                    // as the game's upgrade buttons do: the player lets go of the building (its screen closed), then
+                    // the upgrade starts. (The joiner's own "let go" follows; the game ignores it once it is done.)
+                    if (fp.m_EngagedObject) fp.SendAction(new ActionInfo(ActionType.DisengageObject, fp.m_TileCoord, fp.m_EngagedObject));
+                    bld.BeginUpgrade();
+                    if (bld is BotServer) BotServer.UpdateFirstServer();
+                    break;
+                }
                 case "catapult_target":
                 {
                     var c = o.GetComponent<Catapult>();
@@ -261,7 +274,41 @@ namespace AutonautsCoop
     static class P_MStorageLock { static bool Prefix(Storage __instance) { if (!Build.Intercept || !Menus.MenuOpen()) return true; Menus.Send("storage_lock", __instance); return false; } }
 
     [HarmonyPatch(typeof(Building), nameof(Building.BeginUpgrade))]
-    static class P_MUpgrade { static bool Prefix(Building __instance) { if (!Build.Intercept || !Menus.MenuOpen()) return true; Menus.Send("upgrade", __instance); return false; } }
+    static class P_MUpgrade
+    {
+        static bool Prefix(Building __instance)
+        {
+            if (!Build.Intercept) return true;
+            if (Menus.UpgradeSent) return false;   // already on its way (P_MUpgradeFirst)
+            if (!Menus.MenuOpen()) return true;
+            Menus.Send("upgrade", __instance); return false;
+        }
+    }
+
+    // Joiner: the game's upgrade buttons (a machine's, a storage's, the bot server's) let go of the building first and
+    // start the upgrade after. Both went to the host in that order, and the host, which takes a joiner's menu actions
+    // only for a building the joiner still uses, refused the upgrade: upgrading a bench did nothing (until 0.14.0).
+    // The upgrade goes first now; the host lets go of the building for the joiner before starting it, as the game does.
+    [HarmonyPatch]
+    static class P_MUpgradeFirst
+    {
+        static IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        {
+            yield return AccessTools.Method(typeof(ConverterSelect), nameof(ConverterSelect.StartUpgrade));
+            yield return AccessTools.Method(typeof(StorageCancel), nameof(StorageCancel.StartUpgrade));
+            yield return AccessTools.Method(typeof(BotServerSelect), nameof(BotServerSelect.OnUpgradeClicked));
+        }
+        static void Prefix(object __instance)
+        {
+            if (!Build.Intercept) return;
+            var b = __instance is BotServerSelect ? BotServer.m_FirstBotServer : Traverse.Create(__instance).Field("m_Building").GetValue<Building>();
+            if (!b) return;
+            Menus.Send("upgrade", b);
+            Menus.UpgradeSent = true;
+            Plugin.Log("upgrade of " + b.m_TypeIdentifier + " " + b.m_UniqueID + " sent to the host");
+        }
+        static void Finalizer() { Menus.UpgradeSent = false; }
+    }
 
     [HarmonyPatch(typeof(RenameSign), "EndEdit")]
     static class P_MSign
@@ -413,6 +460,28 @@ namespace AutonautsCoop
     }
 
     // ---------- joiner: catapult aiming and spaceport missions ----------
+    // ...and the third check, which picks the action at all: a joiner's click on a wardrobe or aquarium while the host
+    // had any screen of its own open (building, bot selection, a menu) came out as "can't" (0.14.1: "only the host can
+    // open the wardrobe").
+    [HarmonyPatch]
+    static class P_RemoteEngagePick
+    {
+        static IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        {
+            foreach (var t in new[] { typeof(Wardrobe), typeof(Aquarium) })
+            {
+                var m = AccessTools.DeclaredMethod(t, "GetActionFromObject");
+                if (m != null) yield return m;
+            }
+        }
+        static void Prefix(AFO Info, out bool __state)
+        {
+            __state = Info != null && Menus.IsRemote(Info.m_Actioner);
+            if (__state) Menus.ForceNormal = true;
+        }
+        static void Finalizer(bool __state) { if (__state) Menus.ForceNormal = false; }
+    }
+
     [HarmonyPatch(typeof(GameStateSetTargetTile), nameof(GameStateSetTargetTile.Close))]
     static class P_CatapultClose
     {

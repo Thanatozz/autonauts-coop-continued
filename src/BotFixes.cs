@@ -449,8 +449,53 @@ namespace AutonautsCoop
                         Fixed++;
                         if (logged.Add(x.m_UniqueID)) Plugin.Log("finished building " + x.m_UniqueID + " " + x.m_TypeIdentifier + " was still see-through here: made solid");
                     }
+                    Saturation.Fix(b);
                 }
                 catch (Exception e) { if (errors++ < 5) Plugin.Log("see-through check " + uid + ": " + e.Message); }
+            }
+        }
+
+        public static class Saturation
+        {
+            // The bot-selection and edit modes turn the world grey through a value on the game's materials: its shared
+            // ones, plus the copies it keeps a list of. A building our copy of the world remade or reloaded while grey
+            // got fresh copies that the game didn't know of: it stayed in colour (the stacked storage tower in "Select
+            // Bot to Program"), or, copied from a grey material, stayed grey after the mode ended. Joiner: the
+            // buildings the host updates while the world is grey get the game's value, and go back with it.
+            static readonly int id = Shader.PropertyToID("_Saturation");
+            static readonly HashSet<Material> seen = new HashSet<Material>();
+            static readonly List<Material> dead = new List<Material>();
+            public static int Changed;   // diagnostics
+
+            static bool Grey(MaterialManager mm) => mm.m_MaterialBuilding && mm.m_MaterialBuilding.GetFloat(id) < 0.5f;
+
+            static bool GameKeeps(MaterialManager mm, Material m) =>
+                m == mm.m_Material || m == mm.m_MaterialTrans || m == mm.m_MaterialWindy || m == mm.m_MaterialBuilding
+                || m == mm.m_MaterialTransBuilding || (mm.m_AllocatedMaterials != null && mm.m_AllocatedMaterials.Contains(m));
+
+            public static void Fix(BaseClass b)
+            {
+                var mm = MaterialManager.Instance;
+                if (mm == null || !b || !Grey(mm)) return;
+                float want = mm.m_MaterialBuilding.GetFloat(id);
+                foreach (var r in b.GetComponentsInChildren<Renderer>(true))
+                    foreach (var m in r.sharedMaterials)
+                    {
+                        if (!m || !m.HasProperty(id) || GameKeeps(mm, m)) continue;
+                        seen.Add(m);
+                        if (m.GetFloat(id) != want) { m.SetFloat(id, want); Changed++; }
+                    }
+            }
+
+            /// After the game's own SetDesaturation: the copies seen while grey follow it (back to colour at the end).
+            public static void OnSet(bool buildingsGrey)
+            {
+                if (seen.Count == 0) return;
+                float v = buildingsGrey ? 0f : 1f;
+                dead.Clear();
+                foreach (var m in seen) { if (!m) { dead.Add(m); continue; } if (m.GetFloat(id) != v) { m.SetFloat(id, v); Changed++; } }
+                foreach (var m in dead) seen.Remove(m);
+                if (!buildingsGrey) seen.Clear();
             }
         }
 
@@ -464,6 +509,57 @@ namespace AutonautsCoop
             return false;
         }
     }
+    // Joiner: a bot reloaded from the host's data with the same frame, head and drive (Sync.LoadFarmer decides) keeps
+    // its model: the game marks the model for a full rebuild at every load (SetFrame/SetHead/SetDrive), even when
+    // nothing changed, and rebuilt it ~50 times a second in a big base.
+    [HarmonyPatch]
+    static class P_JoinerKeepBotModel
+    {
+        static readonly AccessTools.FieldRef<Worker, bool> dirty = AccessTools.FieldRefAccess<Worker, bool>("m_ModelDirty");
+        static readonly AccessTools.FieldRef<Worker, ObjectType> frame = AccessTools.FieldRefAccess<Worker, ObjectType>("m_Frame");
+        static readonly AccessTools.FieldRef<Worker, ObjectType> head = AccessTools.FieldRefAccess<Worker, ObjectType>("m_Head");
+        static readonly AccessTools.FieldRef<Worker, ObjectType> drive = AccessTools.FieldRefAccess<Worker, ObjectType>("m_Drive");
+        static readonly AccessTools.FieldRef<Worker, MeshRenderer> renderer = AccessTools.FieldRefAccess<Worker, MeshRenderer>("m_Renderer");
+
+        static IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        {
+            yield return AccessTools.DeclaredMethod(typeof(Worker), nameof(Worker.SetFrame));
+            yield return AccessTools.DeclaredMethod(typeof(Worker), nameof(Worker.SetHead));
+            yield return AccessTools.DeclaredMethod(typeof(Worker), nameof(Worker.SetDrive));
+        }
+
+        static bool Prefix(Worker __instance, ObjectType NewType, System.Reflection.MethodBase __originalMethod)
+        {
+            if (Sync.KeepModel == null || Sync.KeepModel != __instance || dirty(__instance) || !renderer(__instance)) return true;
+            var cur = __originalMethod.Name == nameof(Worker.SetFrame) ? frame(__instance) : __originalMethod.Name == nameof(Worker.SetHead) ? head(__instance) : drive(__instance);
+            return cur != NewType;   // the same part: no rebuild
+        }
+    }
+
+    // ...and keeps its program when the host's is the same (the line it is on aside): the game reloaded, recompiled and
+    // re-processed it at every load.
+    [HarmonyPatch(typeof(WorkerInterpreter), nameof(WorkerInterpreter.Load))]
+    static class P_JoinerKeepBotProgramLoad
+    {
+        static bool Prefix(WorkerInterpreter __instance) => !(Sync.KeepProgram != null && Sync.KeepProgram.m_WorkerInterpreter == __instance);
+    }
+
+    [HarmonyPatch(typeof(WorkerInterpreter), nameof(WorkerInterpreter.PostLoad))]
+    static class P_JoinerKeepBotProgramPostLoad
+    {
+        static bool Prefix(WorkerInterpreter __instance) => !(Sync.KeepProgram != null && Sync.KeepProgram.m_WorkerInterpreter == __instance);
+    }
+
+    [HarmonyPatch(typeof(MaterialManager), nameof(MaterialManager.SetDesaturation))]
+    static class P_GreyFollows
+    {
+        static void Postfix(bool BuildingsDesaturated)
+        {
+            if (Coop.Role != Role.Client) return;
+            try { SeeThrough.Saturation.OnSet(BuildingsDesaturated); } catch (Exception e) { Plugin.Log("grey mode: " + e.Message); }
+        }
+    }
+
     // Host and joiner: a "find nearest" whose area is linked to an object that is neither a sign nor a machine (the
     // game only lets you link those) made HighInstructionList.CreateAreaIndicators throw (NullReferenceException) every
     // time that bot was shown: the red error box, and the bot could no longer be selected or reprogrammed. Such a link

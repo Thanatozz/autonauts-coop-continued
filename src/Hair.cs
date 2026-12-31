@@ -66,8 +66,23 @@ namespace AutonautsCoop
         static readonly Dictionary<string, int> choice = new Dictionary<string, int>();   // player key ("host" or Persist.Key) -> packed look
         static Dictionary<int, int> hostMap = new Dictionary<int, int>();                 // player uid -> packed look (all players)
         static readonly Dictionary<Peer, string> sentSig = new Dictionary<Peer, string>();
+        static Dictionary<int, string> hostNames = new Dictionary<int, string>();         // player uid -> name (all players)
         // ---- joiner ----
         static readonly Dictionary<int, int> clientMap = new Dictionary<int, int>();      // player uid -> packed look (from the host)
+        static readonly Dictionary<int, string> clientNames = new Dictionary<int, string>(); // player uid -> name (from the host)
+
+        /// The name of the player whose character this is, as the host knows it (null until the host has said).
+        public static string NameOf(int uid)
+        {
+            var d = Coop.Role == Role.Host ? hostNames : clientNames;
+            return d.TryGetValue(uid, out var n) ? n : null;
+        }
+        /// That player's hair colour (the game's pink when they keep the original look).
+        public static Color32 HairColourOf(int uid)
+        {
+            var m = Coop.Role == Role.Host ? hostMap : clientMap;
+            return HairColours[HairOf(m.TryGetValue(uid, out int l) ? l : 0)];
+        }
         static bool askedPref, changeAsked;
         static int lastMine = -2;
 
@@ -121,7 +136,7 @@ namespace AutonautsCoop
                 if (Coop.Role == Role.Off)
                 {
                     if (dressed.Count > 0) RestoreAll();
-                    clientMap.Clear(); sentSig.Clear(); hostMap.Clear();
+                    clientMap.Clear(); sentSig.Clear(); hostMap.Clear(); clientNames.Clear(); hostNames.Clear();
                     askedPref = changeAsked = false; lastMine = -2;
                     return;
                 }
@@ -263,18 +278,20 @@ namespace AutonautsCoop
         static void HostSend()
         {
             var map = new Dictionary<int, int>();
-            if (Sync.HostPlayerUID >= 0) map[Sync.HostPlayerUID] = LookOfHost();
+            var names = new Dictionary<int, string>();
+            if (Sync.HostPlayerUID >= 0) { map[Sync.HostPlayerUID] = LookOfHost(); names[Sync.HostPlayerUID] = SteamNet.MyName(); }
             foreach (var kv in Sync.PeerPlayers)
-                if (kv.Key.Alive && kv.Value >= 0 && kv.Value != Sync.HostPlayerUID) map[kv.Value] = LookOf(kv.Key);
-            hostMap = map;
+                if (kv.Key.Alive && kv.Value >= 0 && kv.Value != Sync.HostPlayerUID) { map[kv.Value] = LookOf(kv.Key); names[kv.Value] = kv.Key.Name; }
+            hostMap = map; hostNames = names;
 
             var uids = new List<int>(map.Keys); uids.Sort();
             var sig = new StringBuilder();
             var arr = new JSONArray();
             foreach (int u in uids)
             {
-                var e = new JSONArray(); e.Add(u); e.Add(HairOf(map[u])); e.Add(OverallsOf(map[u])); arr.Add(e);
-                sig.Append(u).Append(':').Append(map[u]).Append(',');
+                // [uid, hair, overalls, name]: the name goes with the look (the names over the characters, NameTags)
+                var e = new JSONArray(); e.Add(u); e.Add(HairOf(map[u])); e.Add(OverallsOf(map[u])); e.Add(names.TryGetValue(u, out var nm) ? nm : ""); arr.Add(e);
+                sig.Append(u).Append(':').Append(map[u]).Append(':').Append(nm).Append(',');
             }
             string s = sig.ToString(), text = null;
             foreach (var p in new List<Peer>(sentSig.Keys)) if (!p.Alive || !Sync.PeerPlayers.ContainsKey(p)) sentSig.Remove(p);
@@ -291,11 +308,12 @@ namespace AutonautsCoop
 
         public static void ClientReceive(JSONArray a)
         {
-            clientMap.Clear();
+            clientMap.Clear(); clientNames.Clear();
             foreach (JSONNode e in a)
             {
                 int h = e[1].AsInt, o = e[2].AsInt;
                 if (h >= 0 && h < Looks && o >= 0 && o < Looks) clientMap[e[0].AsInt] = Pack(h, o);
+                if (e.Count > 3 && !string.IsNullOrEmpty(e[3])) clientNames[e[0].AsInt] = e[3];
             }
             nextApply = 0;
             int mine = clientMap.TryGetValue(Sync.MyPlayerUID, out int m) ? m : 0;

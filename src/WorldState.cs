@@ -15,7 +15,7 @@ namespace AutonautsCoop
         // Sections of the save that live outside objects. Each is sent when its JSON changes.
         // (Quests are not one of them since 0.14.0: Quests.cs sends only the quests that changed, and the joiner
         // completes them the game's way, ceremony included. Reloading the whole quest list showed no ceremony.)
-        static readonly string[] Sections = { "Locked", "Resources", "DayNight", "Scripts", "WorkerGroups", "OffworldMissions", "Wardrobe", "Planning", "Time" };
+        static readonly string[] Sections = { "Locked", "Resources", "DayNight", "Scripts", "WorkerGroups", "OffworldMissions", "Wardrobe", "Planning", "Time", "Weather" };
         static readonly Dictionary<string, int> sent = new Dictionary<string, int>();
         static float next;
         public static float Every = 1f;
@@ -82,11 +82,14 @@ namespace AutonautsCoop
                 case "Wardrobe": WardrobeManager.Instance.Save(n); break;   // all wardrobes share one store
                 case "Planning": return PlanAreas.Save();
                 case "Time": return Speed.Save();
+                case "Weather": return Weather.Save();
             }
             return n;
         }
 
         public static void ResetSent() { sent.Clear(); next = 0; prevLocked = null; due.Clear(); same.Clear(); }
+        /// Host: send this section again at its next turn (to everyone; for a section that isn't in the join save).
+        public static void Resend(string s) { sent.Remove(s); due.Remove(s); }
 
         // One section per frame, each on its own timer: saving them all at once (quests are big in a late game) made a
         // stutter every second. A section that is slow to save is checked less often (at most every 6 s).
@@ -171,6 +174,7 @@ namespace AutonautsCoop
                             case "Scripts": Shared.Scripts.ClientIncoming(n); break;   // joiners edit it too
                             case "Planning": Shared.Planning.ClientIncoming(n); break;
                             case "Time": Speed.ClientApply(n); break;
+                            case "Weather": Weather.ClientApply(n); break;
                             case "WorkerGroups": Shared.WorkerGroups.ClientIncoming(n); break;
                             case "OffworldMissions": OffworldMissionsManager.Instance.Load(n); break;
                             case "Wardrobe":
@@ -202,6 +206,80 @@ namespace AutonautsCoop
                 }
             }
             finally { Sync.Applying = false; }
+        }
+    }
+
+    // ======================= weather =======================
+    // The game keeps rain out of the save: each machine runs its own random timers (clouds, then rain a few seconds
+    // later, then dry again). On the joiner those timers stood still, so a joiner never saw rain (or, joined while it
+    // rained, saw it for good). The host now sends when clouds and rain begin and end and how strong this rain is
+    // (a world section, sent only when one of those changes); the joiner's own timers never fire, and the fade in and
+    // out plays on the joiner's clock. Day and night were already the host's: its time of day comes over as a section
+    // and the joiner's clock moves the sun on between updates (0.14.1).
+    public static class Weather
+    {
+        static readonly AccessTools.FieldRef<RainManager, bool> raining = AccessTools.FieldRefAccess<RainManager, bool>("m_Raining");
+        static readonly AccessTools.FieldRef<RainManager, bool> clouds = AccessTools.FieldRefAccess<RainManager, bool>("m_RainingLight");
+        static readonly AccessTools.FieldRef<RainManager, float> strength = AccessTools.FieldRefAccess<RainManager, float>("m_DesiredRainStrength");
+        static readonly AccessTools.FieldRef<RainManager, float>[] timers =
+        {
+            AccessTools.FieldRefAccess<RainManager, float>("m_TimeUntilRainLight"), AccessTools.FieldRefAccess<RainManager, float>("m_TimeToRainLight"),
+            AccessTools.FieldRefAccess<RainManager, float>("m_TimeUntilRain"), AccessTools.FieldRefAccess<RainManager, float>("m_TimeToRain"),
+        };
+        public static int Changes;   // stats/tests
+
+        /// Host: what is happening, not when it will change (the timers tick every frame and would send it every second).
+        public static JSONNode Save()
+        {
+            var n = new JSONObject();
+            var r = RainManager.Instance;
+            if (r == null) return n;
+            n["on"] = r.m_IsEnabled;
+            n["clouds"] = clouds(r);
+            n["rain"] = raining(r);
+            n["strength"] = Mathf.Round(strength(r) * 100f) / 100f;
+            return n;
+        }
+
+        public static void ClientApply(JSONNode n)
+        {
+            var r = RainManager.Instance;
+            if (r == null || n["rain"] == null || n["rain"].IsNull) return;
+            bool was = raining(r), wasClouds = clouds(r);
+            r.m_IsEnabled = n["on"].AsBool;
+            clouds(r) = n["clouds"].AsBool;
+            raining(r) = n["rain"].AsBool;
+            strength(r) = n["strength"].AsFloat;
+            Hold(r);
+            if (was != raining(r) || wasClouds != clouds(r))
+            {
+                Changes++;
+                Plugin.Log("weather from the host: clouds " + (clouds(r) ? "on" : "off") + ", rain " + (raining(r) ? "on" : "off"));
+            }
+            // the game re-plans routes when rain begins or ends (wet ground), as here
+            if (was != raining(r)) { try { RouteFinding.UpdateAllTiles(); } catch (Exception e) { Plugin.Log("weather: route update: " + e.Message); } }
+        }
+
+        /// Joiner: the rain's own schedule never fires (only the host's begin and end do).
+        public static void Hold(RainManager r) { foreach (var t in timers) t(r) = 1e9f; }
+    }
+
+    [HarmonyPatch(typeof(RainManager), "Update")]
+    static class P_JoinerRainClock
+    {
+        static void Prefix(RainManager __instance, out float __state)
+        {
+            __state = -1f;
+            if (Coop.Role != Role.Client || Coop.I == null || !Coop.I.ClientLoaded) return;
+            Weather.Hold(__instance);
+            var tm = TimeManager.Instance;
+            if (tm == null || tm.m_NormalTimeEnabled) return;
+            __state = tm.m_NormalDelta;
+            tm.m_NormalDelta = Speed.HostPaused ? 0f : Time.deltaTime * tm.m_TimeScale;   // the fade in and out
+        }
+        static void Finalizer(float __state)
+        {
+            if (__state >= 0f && TimeManager.Instance != null) TimeManager.Instance.m_NormalDelta = __state;
         }
     }
 

@@ -29,6 +29,10 @@ WHAT JOINERS CAN DO
 - Leave and rejoin: your character (position, hands, pockets, upgrades, clothes) is stored while you are away
   and comes back when you rejoin - next to the host if something was built where you stood. Survives host save/reload.
 - Bot groups: create, rename, recolour, delete; group Play/Stop/Pause/Drop/Call.
+- Every other player's name floats over their character, in their hair colour (config: Player > ShowNames).
+- Top-left: who is connected, the host and each player's ping; hover it for arrows to players out of view.
+- Quick middle-mouse click on a spot: marks it for everyone for 8 s ("look here"). Config: Player > PingKey.
+- "The host paused the game" and "connection may be lost" show big in the middle of the screen.
 - Notices when players join or leave. "Host has ended the lobby." when the host stops.
 - More than 2 players work. Joining by IP without Steam? Type your name in the Multiplayer panel.
 - Joiners don't autosave. Save As keeps your own copy of the world.

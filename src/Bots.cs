@@ -405,6 +405,7 @@ namespace AutonautsCoop
         {
             if (Coop.Role != Role.Client || !Coop.I.ClientLoaded) return;
             Menus.KeepEngager();
+            ScreenCatchUp.Tick();
             if (Time.realtimeSinceStartup < next) return;
             next = Time.realtimeSinceStartup + 0.2f;
             var hud = HudManager.Instance ? HudManager.Instance.m_InventoryBar : null;
@@ -430,5 +431,46 @@ namespace AutonautsCoop
     // GameStateInventory.CheckTargetUpdated) while its panel still points at the old, destroyed copy, and throws
     // half-way through creation. Skip those during apply; UiRebind points the screen at the new copy right after.
     [HarmonyPatch(typeof(GameStateInventory), nameof(GameStateInventory.CheckTargetUpdated))]
-    static class P_InvNoCallbackDuringApply { static bool Prefix() { return !(Coop.Role == Role.Client && Sync.Applying); } }
+    static class P_InvNoCallbackDuringApply
+    {
+        static bool Prefix(BaseClass Target)
+        {
+            if (!(Coop.Role == Role.Client && Sync.Applying)) return true;
+            ScreenCatchUp.Later(Target);
+            return false;
+        }
+    }
+
+    /// The callbacks skipped while sync applied, given once it is done. The inventory screen's picture of the player
+    /// is a copy of its model taken at that callback: skipped, it kept the clothes from before (0.15.3: a hat or top
+    /// changed at the wardrobe showed only after closing and reopening the screen). A frame later, so the clothes the
+    /// reload replaced are gone from the model by then.
+    public static class ScreenCatchUp
+    {
+        static readonly HashSet<int> pending = new HashSet<int>();
+        static int notBefore;
+
+        public static void Later(BaseClass target)
+        {
+            if (!target || target.m_UniqueID == -1) return;
+            pending.Add(target.m_UniqueID);
+            notBefore = Time.frameCount + 1;
+        }
+
+        public static void Tick()
+        {
+            if (pending.Count == 0 || Sync.Applying || Time.frameCount <= notBefore) return;
+            var uids = new List<int>(pending); pending.Clear();
+            var gs = GameStateManager.Instance ? GameStateManager.Instance.GetCurrentState() : null;
+            var inv = gs ? gs.GetComponent<GameStateInventory>() : null;
+            if (!inv) return;
+            foreach (int uid in uids)
+            {
+                var o = ObjectTypeList.Instance.GetObjectFromUniqueID(uid, false);
+                if (!o) continue;
+                try { inv.CheckTargetUpdated(o); }
+                catch (Exception e) { Plugin.Log("inventory screen: refreshing " + uid + " failed: " + e.Message); }
+            }
+        }
+    }
 }

@@ -77,6 +77,7 @@ namespace AutonautsCoop
             {
                 Packet p;
                 if (!NetSim.Take(Host.Inbox, out p)) break;
+                if (p.From != null) p.From.LastHeard = Time.realtimeSinceStartup;   // (Status: who has gone quiet)
                 switch (p.Type)
                 {
                     case Msg.Echo: Diag.OnEcho(p); break;
@@ -150,6 +151,7 @@ namespace AutonautsCoop
                 lock (Host.Peers) { later = peer.Deferred; peer.Deferred = null; peer.Hold = false; }
                 if (later != null) foreach (var m in later) peer.Send(m.Key, m.Value);
                 Sync.OnPeerJoined(peer);
+                WorldState.Resend("Weather");   // not in the save: the newcomer gets it with the next world update
                 if (TestBot.Active && peer is WirePeer) TestScript.HostSendBlob(peer);
             }
         }
@@ -186,6 +188,7 @@ namespace AutonautsCoop
             {
                 Packet p;
                 if (!NetSim.Take(Client.Inbox, out p)) break;
+                Client.Host.LastHeard = Time.realtimeSinceStartup;   // (Status: the host gone quiet)
                 switch (p.Type)
                 {
                     case Msg.Echo: Diag.OnEcho(p); break;
@@ -205,6 +208,8 @@ namespace AutonautsCoop
                         if (inf["note"] != null && !inf["note"].IsNull) { Menu.Toast(inf["note"]); break; }
                         if (inf["hostlog"] != null && !inf["hostlog"].IsNull) { BugReport.ClientGotHostLog(inf["hostlog"], inf["hostdiag"] != null && !inf["hostdiag"].IsNull ? (string)inf["hostdiag"] : null); break; }
                         if (inf["outfits"] != null && !inf["outfits"].IsNull) { Hair.ClientReceive(inf["outfits"].AsArray); break; }
+                        if (inf["roster"] != null && !inf["roster"].IsNull) { Status.ClientRoster(inf["roster"].AsArray); break; }
+                        if (inf["ping"] != null && !inf["ping"].IsNull) { Pings.ClientReceive(inf["ping"]); break; }
                         if (inf["quests"] != null && !inf["quests"].IsNull) { Quests.ClientReceive(inf["quests"].AsArray); break; }
                         if (inf["you"] != null && !inf["you"].IsNull) { Sync.MyPlayerUID = inf["you"].AsInt; Locks.MyKey = inf["key"]; Plugin.Log("my player uid " + Sync.MyPlayerUID + " key " + Locks.MyKey); }
                         else if (inf["locks"] != null && !inf["locks"].IsNull) Locks.ClientReceive(inf["locks"].AsArray);

@@ -1,6 +1,6 @@
 # HANDOFF: how to continue this project (for the next Claude session)
 
-Version 0.14.0 - 2026-12-27 - Created with Claude
+Version 0.15.7 - 2026-12-30 - Created with Claude
 
 Read this first. This repository, **Thanatozz/autonauts-coop-continued**, continues **Shocklinks/autonauts-coop**
 (no upstream change since 0.13.0-Beta, 2026-10-26). Do the Git and GitHub work yourself, explain results in short,

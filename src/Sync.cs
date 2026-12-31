@@ -111,8 +111,15 @@ namespace AutonautsCoop
             lateDue.Clear();
             foreach (var kv in uncheckedAt) if (now - kv.Value > 1.5f) { lateDue.Add(kv.Key); if (lateDue.Count >= 40) break; }
             JSONArray need = null;
+            // A time limit per frame, not only a count: a busy bot is updated (and so re-checked) again and again, and
+            // the bots a batch brought all fell due in the same frame 1.5 s later, up to 40 whole re-saves at once (a
+            // stutter every second and a half with ~170 bots). What doesn't fit waits for the next frame.
+            double t0 = Prof.Now;
+            int done = 0;
             foreach (var uid in lateDue)
             {
+                if (done > 0 && Prof.Now - t0 > LateBudgetMs) break;
+                done++;
                 uncheckedAt.Remove(uid);
                 var b = ObjectTypeList.Instance.GetObjectFromUniqueID(uid, false);
                 if (!b || !applied.TryGetValue(uid, out var ap) || ap.Key != b) continue;
@@ -122,7 +129,9 @@ namespace AutonautsCoop
                 (need ?? (need = new JSONArray())).Add(uid);
             }
             if (need != null) { var r = new JSONObject(); r["a"] = "need"; r["u"] = need; Coop.I.Client.Host.Send(Msg.Input, r.ToString()); Plugin.Log("late check: asking again for " + need.Count + " objects"); }
+            var fw = FrameWork.Now; fw.LateN += done; fw.Late += Prof.Now - t0;
         }
+        public static double LateBudgetMs = 3.0;
 
         static bool TrustInPlace(string kind, int uid)
         {
@@ -424,7 +433,11 @@ namespace AutonautsCoop
 
         class PendingGo { public string Json; public Peer From; public float Until; }
         static readonly Dictionary<int, PendingGo> pendingGo = new Dictionary<int, PendingGo>();
-        static bool Busy(Farmer f) => f.m_State != Farmer.State.None && f.m_State != Farmer.State.Moving && f.m_State != Farmer.State.RequestMove && !f.CheckCanAbortAction();
+        /// As FarmerPlayer.GoToAndAction decides: a player pushing a cart or riding a vehicle isn't busy (the game
+        /// passes the click on to the vehicle, and never asks whether the Engaged state can be aborted; it can't).
+        /// 0.15.3 asked: every click of a joiner at a wheelbarrow was held and dropped, to move and to let go of it.
+        static bool Busy(Farmer f) => f.m_State != Farmer.State.None && f.m_State != Farmer.State.Moving && f.m_State != Farmer.State.RequestMove
+            && !(f.m_EngagedObject && f.m_EngagedObject.GetComponent<Vehicle>()) && !f.CheckCanAbortAction();
 
         static void RetryPendingInput()
         {
@@ -554,6 +567,7 @@ namespace AutonautsCoop
             }
             if ((string)n0["a"] == "lock") { Locks.HostSet("peer" + from.Id, from.Name, n0["w"].AsInt); return; }
             if ((string)n0["a"] == "outfit") { Hair.HostRequest(from, (string)n0["part"], n0["i"].AsInt); return; }
+            if ((string)n0["a"] == "ping") { Pings.HostReceive(n0, from); return; }   // "look here" (Status.cs)
             if ((string)n0["a"] == "qev") { Quests.HostEvents(n0, from); return; }   // milestone events from the joiner's screens   // ("look" is where a character faces: Feel.cs)
             if ((string)n0["a"] == "bot_script" || (string)n0["a"] == "learn_start" || (string)n0["a"] == "teach_on" || (string)n0["a"] == "bot_drop" || (string)n0["a"] == "bot_call" || ((string)n0["a"]).StartsWith("wi_"))
                 if (!Locks.HostAllowed("peer" + from.Id, n0["w"].AsInt)) { Plugin.Log((string)n0["a"] + " refused: bot locked by " + Locks.Table[n0["w"].AsInt]); Diag.Log("  refused: bot " + n0["w"].AsInt + " is being programmed by " + Locks.Table[n0["w"].AsInt]); return; }
@@ -635,7 +649,7 @@ namespace AutonautsCoop
         {
             var swApply = System.Diagnostics.Stopwatch.StartNew();
             try { ClientApplyDeltaInner(json); }
-            finally { double ms = swApply.Elapsed.TotalMilliseconds; StatApplyMs += ms; if (ms > StatApplyMaxMs) StatApplyMaxMs = ms; }
+            finally { double ms = swApply.Elapsed.TotalMilliseconds; StatApplyMs += ms; if (ms > StatApplyMaxMs) StatApplyMaxMs = ms; FrameWork.Now.Apply += ms; }
         }
 
         static bool destroyedLastBatch;
@@ -699,7 +713,7 @@ namespace AutonautsCoop
         static void ClientApplyDeltaInner(string json)
         {
             StatBatches++;
-            if (destroyedLastBatch) { destroyedLastBatch = false; PurgeDead(); }
+            if (destroyedLastBatch) { destroyedLastBatch = false; double tp = Prof.Now; PurgeDead(); FrameWork.Now.Purge += Prof.Now - tp; }
             var ups = SplitUp(json, out string rest);
             var n = JSON.Parse(ups != null ? rest : json);
             Applying = true;
@@ -819,12 +833,47 @@ namespace AutonautsCoop
         }
         static void UpsertRaw(string raw)
         {
-            int uid = RawUid(raw);
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            int uid = RawUid(raw); lastUid = uid;
             var b = uid > 0 ? ObjectTypeList.Instance.GetObjectFromUniqueID(uid, false) : null;
-            if (b && uid != Teach.EditingUid() && applied.TryGetValue(uid, out var ap) && ap.Key == b && ap.Value == StableW(b, raw).GetHashCode()
-                && !(b.transform.parent && b.transform.parent.GetComponentInParent<BaseClass>()))
-            { StatSame++; StatSameCached++; StatSkippedParse++; return; }
-            Upsert(JSON.Parse(raw), raw);
+            var kind = b ? b.m_TypeIdentifier : ObjectTypeList.m_Total;
+            try
+            {
+                if (b && uid != Teach.EditingUid() && applied.TryGetValue(uid, out var ap) && ap.Key == b && ap.Value == StableW(b, raw).GetHashCode()
+                    && !(b.transform.parent && b.transform.parent.GetComponentInParent<BaseClass>()))
+                { StatSame++; StatSameCached++; StatSkippedParse++; return; }
+                Upsert(JSON.Parse(raw), raw);
+            }
+            finally { CountApply(kind, t0, raw.Length); }
+        }
+
+        /// Joiner, for the diagnostics log: what the host's updates cost here, by kind of object (time, how many, size).
+        /// A long session's frame rate fell with the world's size; this says which updates the time goes to.
+        static readonly Dictionary<ObjectType, double[]> applyByKind = new Dictionary<ObjectType, double[]>();
+        static void CountApply(ObjectType kind, long t0, int chars)
+        {
+            double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            if (!applyByKind.TryGetValue(kind, out var a)) applyByKind[kind] = a = new double[3];
+            a[0] += ms; a[1]++; a[2] += chars;
+            FrameWork.Obj(ms, kind, lastUid);
+        }
+        static int lastUid;
+        /// The kinds that took the most time since the last call ("Worker 812 ms 2300x 14 KB each, ..."), then cleared.
+        public static string TakeApplyByKind(int top)
+        {
+            if (applyByKind.Count == 0) return null;
+            var l = new List<KeyValuePair<ObjectType, double[]>>(applyByKind);
+            l.Sort((x, y) => y.Value[0].CompareTo(x.Value[0]));
+            var sb = new StringBuilder();
+            for (int i = 0; i < l.Count && i < top; i++)
+            {
+                var a = l[i].Value;
+                if (i > 0) sb.Append(", ");
+                sb.Append(l[i].Key == ObjectTypeList.m_Total ? "(new)" : l[i].Key.ToString()).Append(' ').Append(a[0].ToString("F0")).Append(" ms ")
+                  .Append(a[1].ToString("F0")).Append("x ").Append((a[2] / Math.Max(1, a[1]) / 1024).ToString("F1")).Append(" KB each");
+            }
+            applyByKind.Clear();
+            return sb.ToString();
         }
 
         public static int StatErrors, StatResync;
@@ -840,6 +889,12 @@ namespace AutonautsCoop
         static readonly Dictionary<int, float> recentApply = new Dictionary<int, float>();
         public static void MarkRecent(int uid) { if (uid > 0) recentApply[uid] = Time.realtimeSinceStartup; }
         static void ApplyDigest(JSONArray arr)
+        {
+            double td = Prof.Now;
+            try { ApplyDigestInner(arr); }
+            finally { FrameWork.Now.Digest += Prof.Now - td; }
+        }
+        static void ApplyDigestInner(JSONArray arr)
         {
             StatDigests++;
             var theirs = new Dictionary<int, int>();
@@ -890,8 +945,53 @@ namespace AutonautsCoop
                 catch (Exception e) { Plugin.Log("map remove failed for " + b.m_UniqueID + ": " + e.Message); }
             }
             if (b is Converter cvd) MachineFx.Stop(cvd);
-            b.StopUsing();
+            if (b is Folk fk) LeaveHousing(fk);
+            if (b is Housing hs) DropDeadFolk(hs);
+            try { b.StopUsing(); }
+            catch (Exception e)
+            {
+                // A half-removed object stayed registered, and the "made anew" that called this never got to make the
+                // new copy: every later update of it failed the same way (0.14.0: a log cabin listing a removed folk,
+                // retried once a second and never shown again). Finish the removal by hand.
+                if (++StatStopForced <= 20) Plugin.Log("removing " + b.m_TypeIdentifier + " " + b.m_UniqueID + " failed (" + e.GetType().Name + "): removed anyway");
+                try
+                {
+                    if (b is Housing hx && hx.m_Folks != null) { hx.m_Folks.Clear(); b.StopUsing(); }
+                    else if (b.m_UniqueID != -1)
+                    {
+                        ObjectTypeList.Instance.RemoveActionable(b);
+                        if (SpawnAnimationManager.Instance) SpawnAnimationManager.Instance.Remove(b);   // (or its jump stays listed)
+                        b.Delete();
+                    }
+                }
+                catch (Exception e2) { Plugin.Log("removing " + b.m_UniqueID + " by hand failed too: " + e2.Message); }
+            }
             destroyedLastBatch = true;
+        }
+        public static int StatStopForced, StatDeadFolk;
+
+        /// A folk our copy removes (the host moved it, a rebuild of what holds it) still sat in its hut's list, as the
+        /// game only empties that list through its own actions. The hut then could not be saved or removed any more (the
+        /// game touches every listed folk), and each host update of it failed: the hut was never shown again and its folk
+        /// could not be used.
+        static void LeaveHousing(Folk f)
+        {
+            var h = f.m_Housing;
+            if (!h || h.m_Folks == null || !h.m_Folks.Remove(f)) return;
+            var l = h.m_Folks;
+            if (l.Count > 0 && l[l.Count - 1]) l[l.Count - 1].Show(true);   // the last one is the one you see
+        }
+
+        /// Folk already removed (destroyed, or deleted this frame: UID -1) out of a hut's list. True if any were.
+        public static bool DropDeadFolk(Housing h)
+        {
+            if (!h || h.m_Folks == null) return false;
+            int n = h.m_Folks.RemoveAll(f => !f || f.m_UniqueID == -1);
+            if (n == 0) return false;
+            if (++StatDeadFolk <= 20) Plugin.Log(h.m_TypeIdentifier + " " + h.m_UniqueID + " listed " + n + " removed folk: dropped from its list");
+            var l = h.m_Folks;
+            if (l.Count > 0 && l[l.Count - 1]) l[l.Count - 1].Show(true);
+            return true;
         }
 
         static void Remove(int uid)
@@ -929,6 +1029,39 @@ namespace AutonautsCoop
             foreach (var h in b.GetComponentsInChildren<Holdable>(true)) if (h && h != b && h.m_UniqueID > 0) l.Add(h);
             return l;
         }
+        /// Items our copy of a farmer still lists (hands, the item it is putting somewhere, pockets) that are no longer
+        /// under it and not inside anything else either. Putting an item into a blueprint or machine, the game lifts it
+        /// off the farmer to fly it over; when the host's next update said "hands empty", only what was still under the
+        /// farmer was removed here, and the item stayed in the air where the farmer had stood, for good (the digest
+        /// doesn't count an item marked as held). Seen with a plank into a fence blueprint, by players and bots.
+        static readonly AccessTools.FieldRef<FarmerCarry, Holdable> lastTemp = AccessTools.FieldRefAccess<FarmerCarry, Holdable>("m_LastTempCarry");
+        public static int StatStrays;
+        static List<Holdable> StrayHeld(Farmer f)
+        {
+            var l = new List<Holdable>();
+            if (!f) return l;
+            void Check(Holdable x)
+            {
+                if (!x || x.m_UniqueID <= 0 || l.Contains(x) || x.transform.IsChildOf(f.transform)) return;
+                if (x.transform.parent && x.transform.parent.GetComponentInParent<BaseClass>()) return;   // in a building, another farmer...
+                l.Add(x);
+            }
+            var c = f.m_FarmerCarry;
+            if (c != null) { if (c.m_CarryObject != null) foreach (var x in c.m_CarryObject) Check(x); Check(lastTemp(c)); }
+            var inv = f.m_FarmerInventory;
+            if (inv != null && inv.m_Objects != null) foreach (var x in inv.m_Objects) Check(x);
+            return l;
+        }
+        static void DropStrays(Farmer f, List<int> keep)
+        {
+            foreach (var h in StrayHeld(f))
+            {
+                if (keep != null && keep.Contains(h.m_UniqueID)) continue;
+                if (++StatStrays <= 20) Plugin.Log(h.m_TypeIdentifier + " " + h.m_UniqueID + " was left in the air by " + f.m_TypeIdentifier + " " + f.m_UniqueID + " here (the host no longer has it there): removed");
+                Destroy(h);
+            }
+        }
+
         static void KeepEngaged(BaseClass b, JSONNode o, BaseClass before)
         {
             var f = b as Farmer;
@@ -980,6 +1113,7 @@ namespace AutonautsCoop
         static void UpsertInner(JSONNode o, int uid, BaseClass b, string raw = null)
         {
             string want = raw ?? o.ToString();
+            if (b is Housing hd) DropDeadFolk(hd);   // (or the save below fails and the hut is remade over and over)
             if (b && FinishedBlueprintLeftover(b, o))
             {
                 Plugin.Log("finished blueprint " + uid + " " + (string)o["ID"] + ": made anew (our copy was still see-through)");
@@ -1037,14 +1171,10 @@ namespace AutonautsCoop
                     {
                         // what our copy holds that the host's no longer does (used up, put down): remove it too
                         foreach (var h in HeldObjects(b)) if (!nested.Contains(h.m_UniqueID)) Destroy(h);
+                        DropStrays(b.GetComponent<Farmer>(), nested);
                         ClearHeld(b.GetComponent<Farmer>());
                         foreach (var c in nested) FreeUid(c);   // what it now holds keeps the host's UID (stale entries made Load pick new ones)
-                        ResetRuntime(b);
-                        if (ObjectTypeList.Instance.GetObjectFromUniqueID(uid, false) == b) ObjectTypeList.Instance.RemoveActionable(b);
-                        var engKeep = (b as Farmer) ? ((Farmer)b).m_EngagedObject : null;
-                        b.GetComponent<Savable>().Load(o);
-                        KeepEngaged(b, o, engKeep);
-                        b.GetComponent<Savable>().PostLoad();
+                        LoadFarmer(b, o, want, uid);
                         ClearHeld(b.GetComponent<Farmer>());   // and after: a slot could still point at an item that was just destroyed (a worn hat saved with no ID)
                         ApplyStored(b, o);
                         string kindN = "nested " + (string)o["ID"];
@@ -1108,6 +1238,7 @@ namespace AutonautsCoop
                         {
                             // it put something down on the host: drop what our copy still holds before reloading
                             foreach (var h in HeldObjects(b)) Destroy(h);
+                            DropStrays(b.GetComponent<Farmer>(), null);
                             ClearHeld(b.GetComponent<Farmer>());
                         }
                         else if (b is Converter cvx && cvx.m_Ingredients != null && cvx.m_Ingredients.Count > 0)
@@ -1117,13 +1248,14 @@ namespace AutonautsCoop
                             cvx.m_Ingredients.Clear();
                         }
                         if (b is Converter cvq) QuietIdleFor(cvq, o);
-                        ResetRuntime(b);
-                        // Savable.Load re-registers the UID (ChangeActionable); unregister first or it allocates a new one.
-                        if (ObjectTypeList.Instance.GetObjectFromUniqueID(uid, false) == b) ObjectTypeList.Instance.RemoveActionable(b);
-                        var engKeep = (b as Farmer) ? ((Farmer)b).m_EngagedObject : null;
-                        b.GetComponent<Savable>().Load(o);
-                        KeepEngaged(b, o, engKeep);
-                        b.GetComponent<Savable>().PostLoad();
+                        if (b is Farmer) LoadFarmer(b, o, want, uid);   // (a bot keeps its model and program when unchanged)
+                        else
+                        {
+                            // Savable.Load re-registers the UID (ChangeActionable); unregister first or it allocates a new one.
+                            if (ObjectTypeList.Instance.GetObjectFromUniqueID(uid, false) == b) ObjectTypeList.Instance.RemoveActionable(b);
+                            b.GetComponent<Savable>().Load(o);
+                            b.GetComponent<Savable>().PostLoad();
+                        }
                         ClearHeld(b.GetComponent<Farmer>());   // and after: a slot could still point at an item that was just destroyed (a worn hat saved with no ID)
                         // plants (and storage) apply part of what they load only on Refresh, as after the game's own load
                         if (!(b is Farmer)) b.GetComponent<Actionable>().SendAction(new ActionInfo(ActionType.Refresh, default(TileCoord)));
@@ -1292,6 +1424,28 @@ namespace AutonautsCoop
             catch (Exception e) { Plugin.Log("folk states: " + e.Message); }
         }
 
+        static readonly AccessTools.FieldRef<Folk, Clothing[]> folkClothes = AccessTools.FieldRefAccess<Folk, Clothing[]>("m_Clothes");
+        static readonly System.Reflection.FieldInfo[] folkItems =
+        {
+            AccessTools.Field(typeof(Folk), "m_Toy"), AccessTools.Field(typeof(Folk), "m_Medicine"),
+            AccessTools.Field(typeof(Folk), "m_Education"), AccessTools.Field(typeof(Folk), "m_Art"),
+        };
+        /// What a folk wears or was given (clothes, toy, medicine, education, art) removed, as the folk's own removal
+        /// does, so its Load can put the host's back without leaving the old ones around.
+        static void ClearFolkItems(Folk f)
+        {
+            var cl = folkClothes(f);
+            if (cl != null)
+                for (int i = 0; i < cl.Length; i++) { var c = cl[i]; cl[i] = null; if (c) Destroy(c); }
+            foreach (var fi in folkItems)
+            {
+                if (fi == null) continue;
+                var x = fi.GetValue(f) as BaseClass;
+                fi.SetValue(f, null);
+                if (x) { x.transform.SetParent(null); Destroy(x); }
+            }
+        }
+
         static bool HousingInPlace(Housing h, JSONNode o, string want, int uid)
         {
             try
@@ -1316,6 +1470,16 @@ namespace AutonautsCoop
                     int fu = arr[i]["UID"].AsInt;
                     var f = ObjectTypeList.Instance.GetObjectFromUniqueID(fu, false) as Folk;
                     bool inHut = f && h.m_Folks.Contains(f);
+                    // A folk's Load makes its clothes, toy, medicine, education and art anew and never removes what it
+                    // already wears. Reloading a folk in a toga made a second toga, which could not take the host's UID
+                    // (the first still held it): the hut never matched and every hut was remade about once a second
+                    // (0.14.0, as soon as folk got clothes). What it wears goes first, and whatever our copy still has
+                    // under those UIDs elsewhere.
+                    if (f) ClearFolkItems(f);
+                    var items = new List<int>(); CollectUIDs(arr[i].ToString(), fu, items);
+                    foreach (var u in items) FreeUid(u);
+                    // moved in from another hut (an upgrade to a bigger house, or carried over): out of that hut's list
+                    if (f && f.m_Housing && f.m_Housing != h) LeaveHousing(f);
                     if (!f)
                     {
                         // moved in on the host: a new one here (folk that already exist elsewhere are reused below)
@@ -1453,6 +1617,89 @@ namespace AutonautsCoop
             }
             catch (Exception e) { Plugin.Log("quiet idle: " + e.Message); }
             c.m_State = Converter.State.Idle;
+        }
+
+        // ---- joiner: a bot's reload without remaking what didn't change ----
+        // Every host update of a bot (it picked something up, its state or energy changed: ~50 a second with 170 bots)
+        // reloaded it whole. The game's Worker.Load then rebuilds the bot's model (frame, head and drive put together and
+        // their meshes combined anew, a new collider) and reloads and re-processes its whole program, each time. That was
+        // most of the joiner's time and garbage in a big base, and the garbage collections it caused were the stutter
+        // left in 0.14.1. When the host's data has the same parts (and upgrades and clothes) and the same program (the
+        // line it is on aside: that comes as "ip") as what our copy last loaded, the model and the program are kept and
+        // the rest is loaded as before.
+        static readonly Dictionary<int, KeyValuePair<Worker, int>> lookOf = new Dictionary<int, KeyValuePair<Worker, int>>();
+        static readonly Dictionary<int, KeyValuePair<Worker, int>> programOf = new Dictionary<int, KeyValuePair<Worker, int>>();
+        public static Worker KeepModel, KeepProgram;
+        public static int StatModelKept, StatProgramKept;
+
+        /// The text of a key's value in an object's saved text (an object or array whole), or "" (also when the key
+        /// is there more than once: a bot held by this one would have its own).
+        static string Section(string raw, string key)
+        {
+            int i = raw.IndexOf(key, StringComparison.Ordinal);
+            if (i < 0 || raw.IndexOf(key, i + key.Length, StringComparison.Ordinal) >= 0) return "";
+            int s = i + key.Length;
+            if (s >= raw.Length || (raw[s] != '{' && raw[s] != '[')) return "";
+            int depth = 0; bool str = false;
+            for (int k = s; k < raw.Length; k++)
+            {
+                char ch = raw[k];
+                if (str) { if (ch == '\\') k++; else if (ch == '"') str = false; continue; }
+                if (ch == '"') { str = true; continue; }
+                if (ch == '{' || ch == '[') depth++;
+                else if ((ch == '}' || ch == ']') && --depth == 0) return raw.Substring(s, k - s + 1);
+            }
+            return "";
+        }
+        static int LookSig(JSONNode o, string raw)
+        {
+            unchecked
+            {
+                int h = 17;
+                h = h * 31 + ((string)o["FM"] ?? "").GetHashCode();
+                h = h * 31 + ((string)o["HD"] ?? "").GetHashCode();
+                h = h * 31 + ((string)o["DV"] ?? "").GetHashCode();
+                h = h * 31 + Section(raw, "\"Up\":").GetHashCode();
+                h = h * 31 + Section(raw, "\"Clothes\":").GetHashCode();
+                return h;
+            }
+        }
+        static int ProgramSig(string raw)
+        {
+            string s = Section(raw, "\"Interpreter\":");
+            if (s.Length == 0) return 0;
+            if (s.IndexOf("\"Instruction\":", StringComparison.Ordinal) >= 0) s = Instruction.Replace(s, "");
+            return s.GetHashCode() | 1;   // (never 0: 0 means "unknown")
+        }
+        static bool SameAsLast(Dictionary<int, KeyValuePair<Worker, int>> d, int uid, Worker w, int sig) =>
+            sig != 0 && d.TryGetValue(uid, out var kv) && kv.Key == w && kv.Value == sig;
+
+        /// The reload of a farmer in place: a bot keeps its model and its program when the host's data has the same.
+        static void LoadFarmer(BaseClass b, JSONNode o, string raw, int uid)
+        {
+            var w = Coop.Role == Role.Client ? b as Worker : null;
+            int ls = 0, ps = 0;
+            bool keepModel = false, keepProg = false;
+            if (w)
+            {
+                ls = LookSig(o, raw); ps = ProgramSig(raw);
+                keepModel = SameAsLast(lookOf, uid, w, ls);
+                keepProg = SameAsLast(programOf, uid, w, ps);
+            }
+            if (!keepProg) ResetRuntime(b);
+            if (ObjectTypeList.Instance.GetObjectFromUniqueID(uid, false) == b) ObjectTypeList.Instance.RemoveActionable(b);
+            var engKeep = (b as Farmer) ? ((Farmer)b).m_EngagedObject : null;
+            KeepModel = keepModel ? w : null; KeepProgram = keepProg ? w : null;
+            try
+            {
+                b.GetComponent<Savable>().Load(o);
+                KeepEngaged(b, o, engKeep);
+                b.GetComponent<Savable>().PostLoad();
+            }
+            finally { KeepModel = null; KeepProgram = null; }
+            if (keepModel) StatModelKept++;
+            if (keepProg) StatProgramKept++;
+            if (w) { lookOf[uid] = new KeyValuePair<Worker, int>(w, ls); programOf[uid] = new KeyValuePair<Worker, int>(w, ps); }
         }
 
         static void ResetRuntime(BaseClass b)
@@ -2003,6 +2250,28 @@ namespace AutonautsCoop
     {
         static bool Prefix(ConverterFoundation __instance) => !(Coop.Role == Role.Client && __instance.m_NewBuilding == null);
     }
+
+    // Joiner: a blueprint in its last step (the finished building's "pop") whose building-to-be is gone: the game
+    // scaled that building every frame and threw each time (0.15.4: building a storage level on a stack, the game's
+    // red error box and ~80,000 errors). Its building-to-be went with an older copy that sync replaced (stacked
+    // levels are rebuilt with their bottom building). Make it idle and have the digest compare it with the host's,
+    // which rebuilds it, or removes it once the host has finished it.
+    [HarmonyLib.HarmonyPatch(typeof(ConverterFoundation), "UpdateCreating")]
+    static class P_ClientFoundationCreatingNoTarget
+    {
+        static readonly HashSet<int> told = new HashSet<int>();
+        static bool Prefix(ConverterFoundation __instance)
+        {
+            if (Coop.Role != Role.Client || __instance.m_NewBuilding) return true;
+            __instance.m_State = Converter.State.Idle;
+            int uid = __instance.m_UniqueID;
+            if (uid > 0) Scan.Force(uid);
+            if (told.Add(uid))
+                Plugin.Log("blueprint " + uid + " (level " + __instance.m_Level + (__instance.m_ParentBuilding ? ", on " + __instance.m_ParentBuilding.m_TypeIdentifier + " " + __instance.m_ParentBuilding.m_UniqueID : "")
+                    + ", stage " + __instance.m_Stage + ") was finishing with its building-to-be gone: made idle, asked the host");
+            return false;
+        }
+    }
 }
 
 namespace AutonautsCoop
@@ -2165,6 +2434,14 @@ namespace AutonautsCoop
         static void Prefix(Housing __instance) { if (__instance.m_Folks != null) __instance.m_Folks.RemoveAll(f => !f); }
         static Exception Finalizer(Exception __exception) => __exception is NullReferenceException && (Coop.Role == Role.Client || Coop.WasClient) ? null : __exception;
     }
+
+    // In a session: a hut whose list still names a removed folk can neither be saved (the host's update check, the
+    // joiner's digest, a world save) nor removed (StopUsing makes every listed folk homeless). Drop those first.
+    [HarmonyLib.HarmonyPatch(typeof(Housing), nameof(Housing.Save))]
+    static class P_HousingSaveDeadFolk { static void Prefix(Housing __instance) { if (Coop.Role != Role.Off) Sync.DropDeadFolk(__instance); } }
+
+    [HarmonyLib.HarmonyPatch(typeof(Housing), nameof(Housing.StopUsing))]
+    static class P_HousingStopDeadFolk { static void Prefix(Housing __instance) { if (Coop.Role != Role.Off) Sync.DropDeadFolk(__instance); } }
 }
 
 

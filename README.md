@@ -6,7 +6,7 @@ since 0.13.0-Beta (October 2026). Same mod, same MIT license; the original autho
 Online co-op for [Autonauts](https://store.steampowered.com/app/979120/Autonauts/) (Steam, Unity 2018.4.35f1, Mono).
 BepInEx 5 plugin. Host-authoritative: the host runs the world; joiners see a mirror and send their clicks to the host.
 
-Status: **beta 0.14.0**. Not affiliated with Denki or Curve Games. Contains no game files.
+Status: **beta 0.15.7**. Not affiliated with Denki or Curve Games. Contains no game files.
 
 ## What works (automated two-instance test: 112/112 over TCP, 95/95 over the Steam-style wire, 113/113 with simulated lag, 15/15 three-player, 7/7 big-base stress test)
 
@@ -87,7 +87,151 @@ in the game, tagged `v0.14.0-Beta` on GitHub (no letter suffixes like the old `0
 Host and joiners must run the same version (the game refuses to connect otherwise). Earlier versions (0.10 to
 0.13.16) kept their numbers; 0.13.1 to 0.13.16 were fix releases on top of 0.13.0-Beta, made for this continuation.
 
-## 0.14.0: milestones for everyone
+## 0.15.7: things fly for joiners too
+
+- **Joiners see things thrown, put in, taken out and popped out, as in the game.** A farmer putting an item into a
+  blueprint, machine or storage throws it from its hand in an arc with a white trail; taking from a storage throws it
+  back; machines, trees and crops pop out what they make. Those jumps start in work that runs on the host only, so on
+  the joiner the item just vanished from the hand and appeared where it went. The host now sends each jump, and the
+  joiner flies a copy of the item's look on the same arc, trail and timing (meshes only: nothing in the world
+  changes), the real item hidden meanwhile. Only jumps in view are played. (The host needs this version.)
+## 0.15.6: no error box when building on a stack
+
+- **Building a level on a stack (storage) no longer brings up the game's error box on the joiner.** Stacked levels
+  are rebuilt with their bottom building when the host's copy changes, and a blueprint could be left behind in its
+  last step (the finished building's "pop") without the building it was making. The game scaled that building every
+  frame and threw each time (some 80,000 errors in one session). Such a blueprint is now made idle, logged with its
+  level and the building it sits on, and compared with the host's at once: the digest rebuilds it, or removes it
+  when the host has finished it.
+## 0.15.5: a carried sign's area only for its carrier
+
+- **The area of a sign another player carries no longer shows (and moves) on your screen.** The game shows a sign's
+  area while a player carries it, checking only that the carrier is a player: in single player that is you, here
+  every player is one. Only the player carrying the sign sees its area now; hovering a sign still shows it to anyone.
+## 0.15.4: the wardrobe's picture of the player, a joiner stuck at a wheelbarrow
+
+- **A joiner can push a wheelbarrow (or cart, or paddle a canoe) and let go of it again.** The host held every click
+  of a busy player for a moment and then dropped it, and asked the game whether the player's action could be
+  aborted. For a player engaged with a vehicle it can't, so every click (to move, and the right-click beside it to
+  let go) was dropped and the joiner was stuck there for good. The host now does as the game does: a click of a player
+  at a vehicle goes to the vehicle. (A fix on the host: the host needs this version.)- **The picture of the autonaut on the wardrobe (and inventory) screen follows its clothes at once.** A joiner's
+  change goes to the host and comes back through sync; the screen's notice that the player changed was skipped while
+  sync applied it (it had thrown on half-rebuilt objects), so the picture kept the old clothes until the screen was
+  reopened. The skipped notices are now given a frame after sync is done.
+## 0.15.3: pings far out, a compact player list
+
+- **A ping lands where the mouse is at any zoom.** The ray under the mouse stopped at the first thing it met: zoomed
+  out, something high above the ground, and the spot under that was far nearer the camera than the mouse (the arrow
+  showed well below, even off screen). The game's own pick, of the ground's tiles only, finds the spot now.
+- **The player list is compact:** the game's title strip ("Players: 2") over a plain list, each player with a dot
+  in their hair colour, the name, and the ping on the right in green, amber or red; as tall as its rows.
+## 0.15.2: fixes to 0.15.1
+
+- **The host no longer gets stuck on the discovery screen.** When something unlocks, the game opens the Autopedia
+  itself and plays the ceremony over it at once (not through the queue 0.15.1 made wait). That screen kept the world
+  running, so the ceremony had no pause clock and stayed frozen. A ceremony that starts over such a screen now pauses
+  the world first, as the screen does in the game; the screen unpauses as it closes.
+- **The player list sits in the top-left corner against the screen's edges**, like the game's side panels on the
+  right, with room for four players without scrolling (its rows had been inside the signs panel's scroll view), and
+  each row laid out: the colour square, the name (smaller when long), the ping on the right.
+- A ping's name is bigger, to read with its arrow.
+## 0.15.1: fixes to 0.15.0
+
+- **The host no longer gets stuck in a ceremony.** 0.15.0 kept the world running in the Autopedia, the Academy and
+  the other screens that pause it in single player. A ceremony shown over such a screen (the game opens the Autopedia
+  itself to show an unlock) animates on the pause clock: without the pause it stayed frozen and the host could not
+  get out. The screens pause as in the game while a ceremony is under way, speech ceremonies pause as in the game, and
+  new ceremonies wait until the player is back in the normal view.
+- **Joiners' ceremony speeches have their text.** The speech box types its text out on the game clock, which stands
+  still on a joiner: the bar showed with no words. It runs on the ceremony clock now.
+- **Pings and player arrows show an arrow** (the game's own), not a coloured rectangle (the plate behind a bot's
+  name), and a ping sits on the ground in the middle of its tile (the first thing under the mouse could be above
+  the ground, so it hung in the air when seen from elsewhere).
+- **The player list looks like the game's side panels** (the Signs panel's title and rows: a square in each
+  player's hair colour, the name, and the ping on the right) instead of a notice with overlapping text.
+- Every build given to players gets its own number from now on (0.15.0 was rebuilt several times under one number).
+## 0.15.0: lighter bots, who is connected, linked bots
+
+Everything in 0.14.1 below (a test build, never released) is in it too, plus:
+
+- **Much less work per bot on the joiner.** Each host update of a bot (~50 a second with 170 bots) reloaded it
+  whole, and the game's load rebuilds the bot's model (its parts' meshes combined anew, a new collider) and reloads
+  and re-processes its whole program every time: most of the joiner's time and garbage, and the garbage collections
+  it caused (a 150-200 ms freeze every 8-10 s) were the stutter left. A bot now keeps its model and its program when
+  the host's data has the same parts, upgrades, clothes and program (the line it is on comes apart, as before).
+- **"Look here" pings.** A quick click of the middle mouse button (not the camera's drag) on a spot marks it for
+  everyone for 8 seconds: an arrow over it with the player's name in their hair colour, waiting at the screen's edge
+  when the spot is out of view. `Player > PingKey` in the config sets a key for it as well.
+- **Building a blueprint looks like the game's.** A blueprint being built puffs dust and hops on a timer of the game
+  clock, but only while nobody builds it by hand (then the builder's own hops make the puffs). On the joiner that
+  clock stands still inside the "puff now" window, and our copy never knows who is building it on the host: it puffed
+  every frame, a thick white disc about three times the game's dust. Now its timer runs on the joiner's clock, the
+  builder counts as its engager, and the host sends the builder's puffs (with the building's hop and sound).
+- **No more items left in the air after building.** Putting an item into a blueprint or machine, the game lifts it
+  off the farmer to fly it over; when the host's next update said "hands empty", the joiner removed only what was
+  still on the farmer, and the item stayed in the air where the farmer had stood, for good (a plank over a finished
+  fence; players and bots alike). What a farmer still lists but no longer holds, and the host no longer has with it,
+  is removed now.
+- **The host's own screens no longer pause everyone.** The Autopedia, research, the academy, evolution, industry, the
+  settlement tree and speech ceremonies stop the world in single player; in co-op only the pause menu does.
+- **A pause and a lost connection can be told apart.** "The host paused the game" is bigger and in the middle of the
+  screen; when nothing has come from the host for a few seconds the same place says the connection may be lost. The
+  host is told when a joiner stops answering, and when they are back.
+- **Who is connected.** A small panel in the top-left corner lists everyone in their hair colour, the host marked,
+  with each joiner's round trip to the host. Hovering it shows where everyone is: names grow, and players out of
+  view get an arrow at the screen's edge pointing at them. `Player > ShowPlayerList` turns it off.
+- **Linked bots take a changed program.** Reprogramming one bot linked to a program in the bot database marks the
+  others "changed"; the game's Stop then takes the new program. That mark is not in a bot's saved data, so a joiner's
+  screen sent the bot's old copy, which went back into the database: every linked bot returned to the old program
+  (a sign's area just given was lost) and the "changed" mark stayed for good. The host now does what the game's Stop
+  does: the old copy means "take the database's".
+- **Joiners can open a wardrobe or aquarium while the host has a screen open.** The game only lets anyone use them
+  while the screen of the machine running the world is in its normal view; one of its three checks still looked at
+  the host's.
+- **Bot selection and edit modes grey everything again.** A building the joiner's copy remade while the world was
+  grey got fresh materials the game didn't know of: it stayed in colour (a stacked storage tower), or stayed grey
+  after the mode ended. Those follow the game's grey now.
+
+## 0.14.1: houses and their folk, upgrades, leaving a bot (test build)
+
+- **Houses show and their folk can be used again on the joiner.** As soon as folk wore something (a toga from the
+  clothing workshop), every hut and log cabin was remade on the joiner about once a second: reloading a folk made its
+  clothes a second time, the copy could not take the host's number, and the house never matched. What a folk wears is
+  replaced now, not doubled.
+- A house that still listed a folk the joiner had already removed could no longer be saved or removed: each update of
+  it failed (once a second, for good) and it was never shown again. Removed folk leave their house's list, such
+  entries are dropped, and a removal that fails half way is finished by hand so the new copy is always made.
+- **Upgrading works for joiners** (a workbench, a storage, the bot server). The game's upgrade button lets go of the
+  building first and upgrades it after; the host got both in that order and refused the upgrade, as the joiner was no
+  longer using the building. The upgrade goes first now, and the host lets go of the building for the joiner.
+- **Leaving a running bot no longer asks to "lose changes" nobody made.** A program loaded from the host's data keeps
+  only the numbers of the objects it works on; the screen's copy also kept the objects themselves, and the game counted
+  that as a change (a second try left without asking). Only what a saved program keeps is compared now.
+- **Less stutter on a joiner with many bots.** An object updated without a check is checked again 1.5 s later, and
+  a busy bot is updated (and so checked) over and over: the bots one update brought all came due in the same frame,
+  up to 40 whole re-saves at once (a hitch every second and a half with ~170 bots). Those checks now stop after 3 ms a
+  frame and the rest wait for the next.
+- **More of the game's animations on the joiner** (from a pass over every place the game counts time): windmill and
+  water wheel blades, belts, pulleys and flywheels; storage lids (they stayed open) and bounce; the bot server's tapes
+  and screen; the research sample; spaceport lights and the rocket's flame; folk, animal and player status icons;
+  clouds, waves and a sun that moves smoothly (it jumped once a second); wheels; fire and torch flicker; silkmoth
+  wings; flashing areas, track signs and wall icons; the transcend glow. Short-lived things that remove themselves
+  when their time is up no longer stay for good: a folk's hearts on moving into a house (the joiner's own game made
+  one at every such move), musical notes, emoticons, the shovel's dirt shadow, the whistle marker, swooshes. Rain and
+  growth are not among them (they change the world; rain has to come from the host).
+- **No red error box right after joining.** A jump (an item popping out and flying: a folk's heart, logs from a
+  tree) whose item the joiner's copy of the world had already removed stayed in the game's list of jumps, and its end
+  reached for the removed item. Such jumps are dropped.
+- **Names over the players.** Each other player's name floats over their character in their hair colour, in the
+  game's own bot-name text, and keeps its size on screen at any zoom (as the "Being programmed by" label does). The
+  names come with the looks from the host. `Player > ShowNames` in the config turns them off.
+- **Rain for joiners, when the host has it.** The game keeps rain out of the save and runs it on random timers on
+  each machine; on a joiner those stood still, so it never rained there. The host now sends when the clouds and the
+  rain begin and end (and how strong); the joiner's own timers never fire and the fade plays on its clock. A joiner
+  who comes in while it rains gets it at once. Day and night already followed the host (its time of day).
+- The diagnostics log's 10-second line says which kinds of objects the host's updates take the most time to apply
+  on the joiner (time, how many, size each), and each frame of 100 ms or more gets a "slow frame" line: what the
+  mod did in it (the host's updates and the slowest one, clean-up, re-checks, digest) and what was left for the game.## 0.14.0: milestones for everyone
 
 - **A completed milestone shows for every player.** When the host completes a quest, research or academy
   certificate, the joiners' game completes it too, the game's own way: the ceremony plays (with what it unlocks),

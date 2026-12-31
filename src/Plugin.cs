@@ -1,5 +1,5 @@
 // AutonautsCoop - host-authoritative co-op for Autonauts
-// Version 0.14.0 - 2026-12-27 - Created with Claude
+// Version 0.15.7 - 2026-12-30 - Created with Claude
 using System;
 using System.IO;
 using BepInEx;
@@ -13,7 +13,7 @@ namespace AutonautsCoop
     {
         public static Plugin Instance;
         public static string LogPath;
-        public const string Version = "0.14.0";   // numbers only: BepInEx reads it, and players must match it
+        public const string Version = "0.15.7";   // numbers only: BepInEx reads it, and players must match it
         public const string Stage = "Beta";
         /// What players see (menus, messages, logs): "0.14.0 Beta".
         public const string Shown = Version + " " + Stage;

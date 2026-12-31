@@ -367,6 +367,9 @@ namespace AutonautsCoop
             Add(typeof(CeremonyGameComplete), "UpdateRotation");
             Add(typeof(CeremonySettlementComplete), "UpdateRotate");
             Add(typeof(CeremonySettlementTierComplete), "UpdateRotate");
+            // the speech box a ceremony talks in types its text out on the game clock: on the joiner it stayed empty
+            // (0.15.0: "an unlock shows the bar with no text")
+            Add(typeof(TutorialDialog), "Update");
             return list;
         }
 

@@ -163,6 +163,35 @@ namespace AutonautsCoop
                     RemapPlots(hl.m_List);
                     if (w.m_Learning) w.RequestStopLearning();
                     bool start = n["start"].AsBool;
+                    bool link = n["link"].AsBool;
+                    // A bot linked to a program in the bot database whose program there changed (another linked bot was
+                    // reprogrammed) is marked "changed" on the host; the game's own Stop then takes the database's program,
+                    // and Play starts it. That mark is not in a bot's saved data, so the joiner's copy never had it: its
+                    // screen sent the bot's old copy, which went into the database and marked every other linked bot
+                    // changed, the one just reprogrammed included (all went back to the old program); and the bot kept the
+                    // mark for good. Here, as the game does: the old copy (or the database's) means "take the database's".
+                    var wi = w.m_WorkerInterpreter;
+                    if (wi.GetIsLinked() && wi.m_LinkedScriptChanged)
+                    {
+                        var lib = WorkerScriptManager.Instance.GetScriptInstructions(wi.m_LinkedScriptUID, false);
+                        bool sentOld = SameProgram(w, hl);
+                        bool sentLib = lib != null && ProgramText(lib.m_List) == ProgramText(hl.m_List);
+                        if (lib != null && (sentOld || sentLib))
+                        {
+                            if (wi.GetCurrentScript() != null) w.StopAllScripts();
+                            wi.CopyLinkedScript();   // (clears the mark)
+                            hl = new HighInstructionList(); hl.Copy(lib);
+                            link = false;   // the database already has it
+                            Plugin.Log("joiner: bot " + w.m_UniqueID + " takes the changed program of its database script " + wi.m_LinkedScriptUID + " (" + hl.m_List.Count + " instructions)");
+                        }
+                        else
+                        {
+                            // the joiner changed it: theirs goes to the database (and the other linked bots), and this bot
+                            // is no longer behind
+                            wi.m_LinkedScriptChanged = false;
+                            if (w.m_WorkerIndicator) w.m_WorkerIndicator.SetLinkedScriptChanged(false);
+                        }
+                    }
                     if (start && !w.m_Learning && w.m_WorkerInterpreter.GetCurrentScript() != null)
                     {
                         // "Play" on a bot that already runs this program (the joiner's screen showed it stopped; some
@@ -179,7 +208,7 @@ namespace AutonautsCoop
                         // was using): the bot then looked past its own item, or the machine stayed taken.
                         w.StopAllScripts();
                     }
-                    w.NewHighScriptTaught(hl.m_List, start, n["link"].AsBool);
+                    w.NewHighScriptTaught(hl.m_List, start, link);
                     if (start && w.m_WorkerInterpreter.GetCurrentScript() != null) LastStarted = w.m_UniqueID;
                     Plugin.Log("joiner: bot " + w.m_UniqueID + " got script, " + hl.m_List.Count + " instructions, start " + start);
                     return true;
@@ -387,6 +416,75 @@ namespace AutonautsCoop
     static class P_JoinerNoLocalTeachRecord
     {
         static bool Prefix() => !(Coop.Role == Role.Client && Coop.I != null && Coop.I.ClientLoaded);
+    }
+
+    // Leaving a bot's screen asks "lose your changes?" when the screen's copy of the program differs from the bot's. The
+    // game also counts the object an instruction was taught on (a direct reference), which a program loaded from saved
+    // data never has: it keeps only the object's UID. A bot's program reloaded from the host's data (every update of
+    // the bot on a joiner; on the host, a program a joiner sent) therefore always looked changed, and leaving a running
+    // bot asked about changes nobody made (a second try left without asking, the screen having re-read the program).
+    // The UID is what is saved, sent and run; a difference in the reference alone is no change.
+    [HarmonyPatch(typeof(TeachWorkerScriptEdit), "AnyChangesMade")]
+    static class P_BotEditorRealChanges
+    {
+        static readonly AccessTools.FieldRef<TeachWorkerScriptEdit, HighInstructionList> instructions =
+            AccessTools.FieldRefAccess<TeachWorkerScriptEdit, HighInstructionList>("m_Instructions");
+        static int ignored;
+
+        static void Postfix(TeachWorkerScriptEdit __instance, ref bool __result)
+        {
+            if (!__result || Coop.Role == Role.Off) return;
+            try
+            {
+                var bot = __instance.m_CurrentTarget;
+                var mine = instructions(__instance);
+                if (!bot || bot.m_WorkerInterpreter == null || bot.m_WorkerInterpreter.m_HighInstructions == null || mine == null) return;
+                string diff = Diff(mine.m_List, bot.m_WorkerInterpreter.m_HighInstructions.m_List, "");
+                if (diff == null)
+                {
+                    __result = false;
+                    if (++ignored <= 10) Plugin.Log("bot editor: leaving bot " + bot.m_UniqueID + " without the lose-changes question (its program only lost the object references it was loaded without)");
+                }
+                else Diag.Log("bot editor: real change in bot " + bot.m_UniqueID + "'s program at line " + diff);
+            }
+            catch (Exception e) { Plugin.Log("bot editor change check: " + e.Message); }
+        }
+
+        static bool Same(string a, string b) => (a ?? "") == (b ?? "");
+
+        /// Where two programs differ in what a saved program keeps, or null when they don't (the game's own check
+        /// without the object reference).
+        static string Diff(List<HighInstruction> a, List<HighInstruction> b, string at)
+        {
+            if (a == null || b == null) return a == b ? null : at + " (list missing)";
+            if (a.Count != b.Count) return at + " (" + a.Count + " instructions here, " + b.Count + " in the bot)";
+            for (int i = 0; i < a.Count; i++)
+            {
+                var x = a[i]; var y = b[i]; string p = at + (at.Length > 0 ? "." : "") + (i + 1);
+                if (x == null || y == null) { if (x != y) return p + " (missing)"; continue; }
+                if (x.m_Type != y.m_Type) return p + " (type)";
+                if (!Same(x.m_Argument, y.m_Argument)) return p + " (argument)";
+                var xi = x.m_ActionInfo; var yi = y.m_ActionInfo;
+                if ((xi == null) != (yi == null)) return p + " (action)";
+                if (xi != null)
+                {
+                    if (xi.m_Action != yi.m_Action) return p + " (action)";
+                    if (xi.m_ActionObjectType != yi.m_ActionObjectType) return p + " (action object type)";
+                    if (!Same(xi.m_ActionRequirement, yi.m_ActionRequirement)) return p + " (requirement)";
+                    if (xi.m_ActionType != yi.m_ActionType) return p + " (action kind)";
+                    if (xi.m_ObjectType != yi.m_ObjectType) return p + " (object type)";
+                    if (xi.m_ObjectUID != yi.m_ObjectUID) return p + " (object " + xi.m_ObjectUID + " / " + yi.m_ObjectUID + ")";
+                    if (xi.m_Position != yi.m_Position) return p + " (position)";
+                    if (!Same(xi.m_Value, yi.m_Value)) return p + " (value)";
+                    if (!Same(xi.m_Value2, yi.m_Value2)) return p + " (value 2)";
+                }
+                string c = Diff(x.m_Children, y.m_Children, p);
+                if (c != null) return c;
+                c = Diff(x.m_Children2, y.m_Children2, p + "b");
+                if (c != null) return c;
+            }
+            return null;
+        }
     }
 
     // Joiner: a stop of a bot here is always the player's (its editor's Stop or Play, the bot error box): send it. Until
